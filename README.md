@@ -16,7 +16,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#english)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
-## [تحميل freetube v2.6.3 لأندرويد · Download the Android APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.3/freetube-v2.6.3.apk)
+## [تحميل freetube v2.6.4 لأندرويد · Download the Android APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
 
 **لمستخدمي v2.6.0 Preview:** النسخة الرسمية تُثبّت كتطبيق منفصل ببيانات مستقلة. يمكنك الاحتفاظ بالنسخة التجريبية للوصول إلى سجلّها.
 
@@ -43,6 +43,10 @@ If Google Play Protect offers a scan, choose **Scan app** and follow the result 
 Home and Shorts suggest videos based on your recent searches and watch history. Channels you watch more often or more fully get more weight. With an empty history, both feeds show general suggestions. Personalization is free and works when signed out.
 
 Built with Kotlin, Jetpack Compose and AndroidX Media3 (ExoPlayer).
+
+### What's new in freetube 2.6.4
+
+- Improved recovery from rejected or expired YouTube stream URLs (HTTP 403). When Innertube provides the required format metadata, fallback audio/video streams now use NewPipe-generated segmented DASH sources instead of relying only on a raw progressive request. The app refreshes stream extraction and retries supported routes before showing a playback error.
 
 ### What's new in freetube 2.6.2
 
@@ -101,7 +105,7 @@ Tap the picture-in-picture window, then tap the headphones to close the floating
 
 ### 📥 Download
 
-[Download the signed freetube v2.6.3 APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.3/freetube-v2.6.3.apk)
+[Download the signed freetube v2.6.4 APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
 
 ### 🛠️ Build from source
 
@@ -125,6 +129,10 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk` (JDK 21 and th
 بتلاقي في الرئيسية والريلز (Shorts) اقتراحات مبنية على آخر عمليات البحث وسجلّ المشاهدة. القنوات اللي بتتفرّج عليها أكتر أو بتكمّل فيديوهاتها ليها وزن أكبر. لو السجل فاضي، بتظهر اقتراحات عامة. الميزة مجانية وبتشتغل من غير تسجيل دخول.
 
 مبني بـ Kotlin و Jetpack Compose ومشغّل AndroidX Media3 (ExoPlayer).
+
+### الجديد في freetube 2.6.4
+
+- تحسين استعادة التشغيل عند رفض روابط يوتيوب أو انتهاء صلاحيتها (HTTP 403). عند توفر بيانات المسار، يتم تشغيل مسارات الصوت والفيديو الاحتياطية عبر DASH ومقاطع النطاق التي ينشئها NewPipe بدلاً من الاعتماد على طلب Progressive واحد فقط. كما يجدد التطبيق استخراج الروابط ويجرب المسارات المتاحة قبل عرض خطأ التشغيل.
 
 ### الجديد في freetube 2.6.2
 
@@ -181,7 +189,7 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk` (JDK 21 and th
 
 ### 📥 التحميل
 
-[تحميل ملف APK الموقّع لإصدار freetube v2.6.3](https://github.com/ali-zahafa/freetube/releases/download/v2.6.3/freetube-v2.6.3.apk)
+[تحميل ملف APK الموقّع لإصدار freetube v2.6.4](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
 
 </div>
 

@@ -5,6 +5,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.services.youtube.ItagItem
 import java.util.concurrent.ConcurrentHashMap
 
 object PlayerFallback {
@@ -34,6 +36,10 @@ object PlayerFallback {
         val muxedUrl: String?,
         val hlsUrl: String?,
         val dashManifestUrl: String?,
+        val videoItagItem: ItagItem?,
+        val audioItagItem: ItagItem?,
+        val muxedItagItem: ItagItem?,
+        val durationSeconds: Long,
     )
 
     /** Playable URLs from the Innertube response; never require a second NewPipe extraction. */
@@ -47,12 +53,17 @@ object PlayerFallback {
                 .filter { it.optString("url").startsWith("https://") }
         }
         fun bitrate(item: JSONObject) = item.optLong("bitrate", 0L)
-        val muxed = urls("formats").maxByOrNull(::bitrate)?.optString("url")
+        val muxedFormat = urls("formats").maxByOrNull(::bitrate)
         val adaptive = urls("adaptiveFormats")
-        val videos = adaptive.filter { it.optString("mimeType").startsWith("video/") }
-        val audios = adaptive.filter { it.optString("mimeType").startsWith("audio/") }
-        val video = videos.maxByOrNull(::bitrate)?.optString("url")
-        val audio = audios.maxByOrNull(::bitrate)?.optString("url")
+        val videoFormat = adaptive
+            .filter { it.optString("mimeType").startsWith("video/") }
+            .maxByOrNull(::bitrate)
+        val audioFormat = adaptive
+            .filter { it.optString("mimeType").startsWith("audio/") }
+            .maxByOrNull(::bitrate)
+        val muxed = muxedFormat?.optString("url")
+        val video = videoFormat?.optString("url")
+        val audio = audioFormat?.optString("url")
         val hls = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("https://") }
         val dash = streaming.optString("dashManifestUrl").takeIf { it.startsWith("https://") }
         if (muxed == null && (video == null || audio == null) && hls == null && dash == null) return null
@@ -60,7 +71,76 @@ object PlayerFallback {
         listOfNotNull(muxed, video, audio, hls, dash).forEach {
             Net.registerMediaUserAgent(it, saved.source.userAgent)
         }
-        return DirectStreams(video, audio, muxed, hls, dash)
+        val durationSeconds = saved.answer.optJSONObject("videoDetails")
+            ?.optString("lengthSeconds")?.toLongOrNull() ?: 0L
+        return DirectStreams(
+            videoUrl = video,
+            audioUrl = audio,
+            muxedUrl = muxed,
+            hlsUrl = hls,
+            dashManifestUrl = dash,
+            videoItagItem = videoFormat?.let { directItagItem(it, ItagItem.ItagType.VIDEO_ONLY) },
+            audioItagItem = audioFormat?.let { directItagItem(it, ItagItem.ItagType.AUDIO) },
+            muxedItagItem = muxedFormat?.let { directItagItem(it, ItagItem.ItagType.VIDEO) },
+            durationSeconds = durationSeconds,
+        )
+    }
+
+    /**
+     * Rebuild the metadata NewPipe needs to generate a segmented DASH representation
+     * from an Innertube player format. If this metadata is incomplete, playback keeps
+     * the existing progressive fallback.
+     */
+    private fun directItagItem(format: JSONObject, type: ItagItem.ItagType): ItagItem? {
+        val id = format.optInt("itag", -1)
+        if (id <= 0) return null
+
+        val mimeType = format.optString("mimeType")
+        val mime = mimeType.substringBefore(';').trim()
+        val codec = Regex("""codecs="([^"]+)"""")
+            .find(mimeType)?.groupValues?.getOrNull(1)
+        val mediaFormat = when {
+            mime == "video/mp4" -> MediaFormat.MPEG_4
+            mime == "video/webm" -> MediaFormat.WEBM
+            mime == "audio/mp4" -> MediaFormat.M4A
+            mime == "audio/webm" && codec?.contains("opus", ignoreCase = true) == true ->
+                MediaFormat.WEBMA_OPUS
+            mime == "audio/webm" -> MediaFormat.WEBMA
+            else -> MediaFormat.getFromMimeType(mime)
+        } ?: return null
+
+        val bitrate = maxOf(format.optInt("averageBitrate"), format.optInt("bitrate"), 0)
+        val height = format.optInt("height")
+        val resolution = format.optString("qualityLabel").ifBlank {
+            if (height > 0) "${height}p" else ""
+        }
+        val item = if (type == ItagItem.ItagType.AUDIO) {
+            ItagItem(id, type, mediaFormat, bitrate)
+        } else {
+            ItagItem(id, type, mediaFormat, resolution, format.optInt("fps", 30).coerceAtLeast(1))
+        }
+
+        item.codec = codec
+        item.bitrate = format.optInt("bitrate", bitrate)
+        item.width = format.optInt("width")
+        item.height = height
+        item.fps = format.optInt("fps", 30)
+        item.quality = format.optString("quality").ifBlank { format.optString("qualityLabel") }
+        item.contentLength = format.optString("contentLength").toLongOrNull() ?: -1L
+        item.approxDurationMs = format.optString("approxDurationMs").toLongOrNull() ?: -1L
+        if (type == ItagItem.ItagType.AUDIO) {
+            item.audioChannels = format.optInt("audioChannels", 2).coerceAtLeast(1)
+            item.sampleRate = format.optString("audioSampleRate").toIntOrNull() ?: 0
+        }
+        format.optJSONObject("initRange")?.let {
+            item.initStart = it.optString("start").toIntOrNull() ?: 0
+            item.initEnd = it.optString("end").toIntOrNull() ?: 0
+        }
+        format.optJSONObject("indexRange")?.let {
+            item.indexStart = it.optString("start").toIntOrNull() ?: 0
+            item.indexEnd = it.optString("end").toIntOrNull() ?: 0
+        }
+        return item
     }
 
     fun metadata(videoId: String): SourceMetadata? = sourceMetadata[videoId]

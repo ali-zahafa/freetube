@@ -65,6 +65,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
+import org.schabi.newpipe.extractor.services.youtube.ItagItem
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.Stream
@@ -923,13 +924,18 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
             val dash = direct.dashManifestUrl
             // Honor the route chosen by recovery before applying the default preference.
             if (route == StreamRecovery.Route.Muxed && direct.muxedUrl != null) {
-                return directSource(direct.muxedUrl, mediaItem)
+                return directSource(direct.muxedUrl, direct.muxedItagItem, direct.durationSeconds, mediaItem)
             }
             if (route == StreamRecovery.Route.Dash && !dash.isNullOrBlank()) {
                 return dashFactory().createMediaSource(mediaItem.buildUpon().setUri(dash).build())
             }
             if (route == StreamRecovery.Route.DirectProgressive && direct.videoUrl != null && direct.audioUrl != null) {
-                return MergingMediaSource(true, true, directSource(direct.videoUrl, mediaItem), directSource(direct.audioUrl, mediaItem))
+                return MergingMediaSource(
+                    true,
+                    true,
+                    directSource(direct.videoUrl, direct.videoItagItem, direct.durationSeconds, mediaItem),
+                    directSource(direct.audioUrl, direct.audioItagItem, direct.durationSeconds, mediaItem),
+                )
             }
             if (!hls.isNullOrBlank()) {
                 return hlsFactory().createMediaSource(mediaItem.buildUpon().setUri(hls).build())
@@ -942,8 +948,8 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
                 return MergingMediaSource(
                     true,
                     true,
-                    directSource(direct.videoUrl, mediaItem),
-                    directSource(direct.audioUrl, mediaItem),
+                    directSource(direct.videoUrl, direct.videoItagItem, direct.durationSeconds, mediaItem),
+                    directSource(direct.audioUrl, direct.audioItagItem, direct.durationSeconds, mediaItem),
                 )
             }
         }
@@ -997,10 +1003,37 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
         }
     }
 
-    private fun directSource(url: String, mediaItem: MediaItem): MediaSource =
-        ProgressiveMediaSource.Factory(dataSourceFactory)
+    private fun directSource(
+        url: String,
+        itagItem: ItagItem?,
+        durationSeconds: Long,
+        mediaItem: MediaItem,
+    ): MediaSource {
+        if (itagItem != null && durationSeconds > 0) {
+            val segmented = runCatching {
+                val xml = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(
+                    url,
+                    itagItem,
+                    durationSeconds,
+                )
+                val manifest = DashManifestParser().parse(
+                    Uri.parse(url),
+                    ByteArrayInputStream(xml.toByteArray()),
+                )
+                dashFactory().createMediaSource(manifest, mediaItem)
+            }.onFailure {
+                Log.w(
+                    "freetube",
+                    "Could not build segmented fallback for itag ${itagItem.id}; using progressive source",
+                )
+            }.getOrNull()
+            if (segmented != null) return segmented
+        }
+
+        return ProgressiveMediaSource.Factory(dataSourceFactory)
             .also { factory -> recoveryPolicy?.let(factory::setLoadErrorHandlingPolicy) }
             .createMediaSource(mediaItem.buildUpon().setUri(url).build())
+    }
 
     private fun hlsFactory(): HlsMediaSource.Factory =
         HlsMediaSource.Factory(dataSourceFactory).also { factory ->
