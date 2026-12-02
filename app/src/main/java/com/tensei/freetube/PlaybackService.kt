@@ -943,7 +943,7 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
             if (!dash.isNullOrBlank()) {
                 return dashFactory().createMediaSource(mediaItem.buildUpon().setUri(dash).build())
             }
-            if (direct.muxedUrl != null) return directSource(direct.muxedUrl, mediaItem)
+            if (direct.muxedUrl != null) return directSource(direct.muxedUrl, direct.muxedItagItem, direct.durationSeconds, mediaItem)
             if (direct.videoUrl != null && direct.audioUrl != null) {
                 return MergingMediaSource(
                     true,
