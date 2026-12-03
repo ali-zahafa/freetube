@@ -41,6 +41,18 @@ object SearchHistory {
         prefs?.edit()?.putString(KEY_HISTORY, updated.joinToString("\n"))?.apply()
     }
 
+    fun visitChannel(name: String) {
+        if (name.isBlank()) return
+        val history = listOf(name.trim()) + channelVisits()
+        prefs?.edit()?.putString("channel_visits", history.take(40).joinToString("\n"))?.apply()
+    }
+
+    private fun channelVisits() = prefs?.getString("channel_visits", null)
+        .orEmpty().lines().filter { it.isNotBlank() }
+
+    fun visitedChannels(): List<String> = channelVisits().groupingBy { it }.eachCount()
+        .entries.sortedByDescending { it.value }.take(8).map { it.key }
+
     fun remove(query: String) {
         val updated = queries.filterNot { it.equals(query, ignoreCase = true) }
         queries = updated

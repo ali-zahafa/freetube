@@ -356,20 +356,30 @@ fun PlayerScreen(
         } else {
         val screenConfig = androidx.compose.ui.platform.LocalConfiguration.current
         val isWide = screenConfig.screenWidthDp >= 640
+        val relatedScope = rememberCoroutineScope()
+        val relatedFeed = remember(item.id) {
+            FeedState(relatedScope) { token -> InnerTube.relatedPage(item.id, token) }
+        }
+        DisposableEffect(relatedFeed) { onDispose { relatedFeed.reset() } }
+        val related = remember(details?.related, relatedFeed.videos, item.id) {
+            (details?.related.orEmpty() + relatedFeed.videos).distinctBy { it.id }.filter { it.id != item.id }
+        }
+        val startRelated = relatedFeed.generation == 0 && item.localUri == null
         if (TvMode.isTv) {
             // TV: YouTube-style watch page. Full-width video, then details, then "More videos" below; D-pad scrolls.
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            val tvScroll = rememberScrollState()
+            Column(Modifier.fillMaxSize().verticalScroll(tvScroll)) {
                 Spacer(Modifier.height(top))
                 Box(Modifier.zIndex(2f).fillMaxWidth()) {
                     VideoStage(state, morph, onCollapse, onFullscreen, interactive)
                 }
                 if (showDetails) {
                     VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream)
-                    val related = details?.related.orEmpty()
                     if (related.isNotEmpty()) SectionTitle("More videos")
                     related.forEach { video ->
                         Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                     }
+                    if (tvScroll.value >= tvScroll.maxValue - 48) PageTail(relatedFeed, startRelated)
                 }
                 Spacer(Modifier.height(bottom + 32.dp))
             }
@@ -401,7 +411,6 @@ fun PlayerScreen(
                         contentPadding = PaddingValues(bottom = bottom + 32.dp),
                     ) {
                         item(key = "wideMoreTitle") { SectionTitle("More videos") }
-                        val related = details?.related.orEmpty()
                         if (related.isNotEmpty()) {
                             items(related, key = { "wide-rel-" + it.id }) { video ->
                                 Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
@@ -413,6 +422,7 @@ fun PlayerScreen(
                                 }
                             }
                         }
+                        item { PageTail(relatedFeed, startRelated) }
                     }
                 }
             }
@@ -447,7 +457,6 @@ fun PlayerScreen(
                 contentPadding = PaddingValues(bottom = bottom + 32.dp),
             ) {
                 item(key = "info") { VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream) }
-                val related = details?.related.orEmpty()
                 if (related.isNotEmpty()) {
                     item(key = "moreTitle") { SectionTitle("More videos") }
                     items(related, key = { "rel-" + it.id }) { video ->
@@ -460,6 +469,7 @@ fun PlayerScreen(
                         }
                     }
                 }
+                item { PageTail(relatedFeed, startRelated) }
             }
         }
 

@@ -71,7 +71,10 @@ class FeedState(
 
     var refreshing by mutableStateOf(false)
         private set
-    private var next: String? = null
+    private var next by mutableStateOf<String?>(null)
+    private val consumed = HashSet<String>()
+    var manualMore by mutableStateOf(false)
+        private set
     private var loaded = false
 
     private val shown = HashSet<String>()
@@ -86,15 +89,17 @@ class FeedState(
         refreshing = videos.isNotEmpty()
         error = null
         job?.cancel()
+        consumed.clear()
+        manualMore = false
         job = scope.launch {
             runCatching { if (freshOnRefresh && shown.isNotEmpty()) loadFresh() else loader(null) }
                 .onSuccess {
-                    videos = it.videos
+                    videos = it.videos.distinctBy { video -> video.id }
                     next = it.next
                     generation++
                     if (freshOnRefresh) it.videos.forEach { v -> shown += v.id }
                 }
-                .onFailure { error = friendly(it) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else error = friendly(it) }
             loading = false
             refreshing = false
         }
@@ -103,6 +108,8 @@ class FeedState(
     fun loadMore() {
         val token = next ?: return
         if (loading) return
+        error = null
+        manualMore = false
         loading = true
         job = scope.launch {
             runCatching { loader(token) }
@@ -111,9 +118,11 @@ class FeedState(
                     val added = page.videos.filter { seen.add(it.id) }
                     videos = videos + added
                     if (freshOnRefresh) added.forEach { v -> shown += v.id }
-                    next = page.next
+                    consumed.add(token)
+                    next = page.next?.takeUnless { it in consumed }
+                    manualMore = added.isEmpty() && next != null
                 }
-                .onFailure { error = friendly(it) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else error = friendly(it) }
             loading = false
         }
     }
@@ -141,6 +150,9 @@ class FeedState(
     fun reset() {
         job?.cancel()
         shown.clear()
+        consumed.clear()
+        manualMore = false
+        refreshing = false
         videos = emptyList(); next = null; loaded = false; loading = false; error = null
     }
 
@@ -248,7 +260,7 @@ fun FeedList(
             last >= list.layoutInfo.totalItemsCount - 4
         }
     }
-    LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
+    LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && !feed.manualMore && feed.error == null && listVideos.isNotEmpty()) feed.loadMore() }
     PullToRefresh(enabled = pullToRefresh, refreshing = feed.refreshing, onRefresh = feed::refresh, topPadding = indicatorTop) {
     LazyColumn(state = list, contentPadding = contentPadding) {
         header()
@@ -264,6 +276,7 @@ fun FeedList(
                     action = { PillButton("Try again", { feed.refresh() }) },
                 )
             }
+            feed.hasMore && (feed.error != null || feed.manualMore || listVideos.isEmpty()) -> item { PageTail(feed) }
             feed.loading || feed.hasMore -> item {
                 Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
@@ -296,4 +309,21 @@ fun PullToRefresh(enabled: Boolean, refreshing: Boolean, onRefresh: () -> Unit, 
             )
         },
     ) { content() }
+}
+
+@Composable
+internal fun PageTail(feed: FeedState, start: Boolean = false) {
+    if (!start && !feed.hasMore && !feed.loading && feed.error == null) return
+    Box(Modifier.fillMaxWidth().padding(12.dp), Alignment.Center) {
+        if (feed.error != null || feed.manualMore) {
+            PillButton(if (feed.error != null) "Try again" else "Load more", {
+                if (feed.hasMore) feed.loadMore() else feed.refresh()
+            })
+        } else {
+            LaunchedEffect(feed, feed.videos.size, feed.generation, start) {
+                if (feed.hasMore) feed.loadMore() else if (start) feed.ensureLoaded()
+            }
+            if (feed.loading) CircularProgressIndicator(modifier = Modifier.size(28.dp))
+        }
+    }
 }

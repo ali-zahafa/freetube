@@ -1558,7 +1558,7 @@ object InnerTube {
 
     suspend fun home(next: String? = null) = browse("FEwhat_to_watch", next)
 
-    private val POPULAR_TOPICS = listOf(
+    internal val POPULAR_TOPICS = listOf(
         "Trending",
         "Viral videos",
         "Must watch",
@@ -1586,8 +1586,7 @@ object InnerTube {
     private val anonSeenVideoIds = LinkedHashSet<String>()
 
     suspend fun homeFeed(next: String? = null): FeedPage = withContext(Dispatchers.IO) {
-        PersonalFeed.page(next, shorts = false, excluded = emptySet())?.let { return@withContext it }
-        standardHomeFeed(PersonalFeed.standardToken(next))
+        PersonalFeed.home(next) ?: standardHomeFeed(next)
     }
 
     private suspend fun standardHomeFeed(next: String?): FeedPage = withContext(Dispatchers.IO) {
@@ -1805,9 +1804,11 @@ object InnerTube {
      * YouTube search with filters applied by YouTube ([params] from [SearchFilters]). Results
      * include regular videos and Shorts (reel items), in YouTube's order.
      */
-    suspend fun search(query: String, params: String?): FeedPage = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("query", query)
-        if (params != null) body.put("params", params)
+    suspend fun search(query: String, params: String?, next: String? = null): FeedPage = withContext(Dispatchers.IO) {
+        val body = if (next != null) JSONObject().put("continuation", next) else JSONObject().apply {
+            put("query", query)
+            if (params != null) put("params", params)
+        }
         val root = postAny("search", body)
         val regular = parseFeed(root)
         val shorts = parseShorts(root)
@@ -1815,6 +1816,18 @@ object InnerTube {
         regular.videos.forEach { merged.putIfAbsent(it.id, it) }
         shorts.videos.forEach { merged.putIfAbsent(it.id, it) }
         FeedPage(merged.values.toList(), regular.next ?: shorts.next)
+    }
+
+    suspend fun relatedPage(videoId: String, token: String?): FeedPage = withContext(Dispatchers.IO) {
+        val body = if (token == null) JSONObject().put("videoId", videoId)
+                   else JSONObject().put("continuation", token)
+        val root = postAny("next", body)
+        val scope = if (token == null) {
+            root.optJSONObject("contents")?.optJSONObject("twoColumnWatchNextResults")
+                ?.optJSONObject("secondaryResults") ?: root.optJSONObject("contents") ?: root
+        } else root
+        val page = parseFeed(scope)
+        page.copy(videos = page.videos.filter { it.id != videoId })
     }
 
     private const val CHANNEL_VIDEOS_TAB = "EgZ2aWRlb3PyBgQKAjoA"
