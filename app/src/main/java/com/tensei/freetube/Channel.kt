@@ -135,8 +135,6 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         return added to token
     }
 
-    private var visitRecorded = false
-
     init { load() }
 
     fun selectTab(tab: ChannelTab) {
@@ -155,10 +153,6 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { YouTube.channel(url) }
                 .onSuccess { base ->
-                    if (!visitRecorded) {
-                        SearchHistory.visitChannel(base.name)
-                        visitRecorded = true
-                    }
                     var d = base
                     details = d
                     if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.getOrNull() }
@@ -355,6 +349,10 @@ fun ChannelScreen(
     onMessage: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
+    val channelName = state.details?.name
+    LaunchedEffect(state.url, channelName) {
+        channelName?.let(SearchHistory::visitChannel)
+    }
     val list = rememberLazyListState()
     val nearEnd by remember {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }

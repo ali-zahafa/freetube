@@ -112,17 +112,29 @@ class FeedState(
         manualMore = false
         loading = true
         job = scope.launch {
-            runCatching { loader(token) }
-                .onSuccess { page ->
-                    val seen = videos.mapTo(HashSet()) { it.id }
+            try {
+                val seen = videos.mapTo(HashSet()) { it.id }
+                var cursor = token
+                for (attempt in 1..4) {
+                    val page = loader(cursor)
                     val added = page.videos.filter { seen.add(it.id) }
-                    videos = videos + added
-                    if (freshOnRefresh) added.forEach { v -> shown += v.id }
-                    consumed.add(token)
-                    next = page.next?.takeUnless { it in consumed }
-                    manualMore = added.isEmpty() && next != null
+                    consumed.add(cursor)
+                    val following = page.next?.takeUnless { it in consumed }
+                    next = following
+                    if (added.isNotEmpty()) {
+                        videos = videos + added
+                        if (freshOnRefresh) added.forEach { shown += it.id }
+                        break
+                    }
+                    if (following == null) break
+                    cursor = following
+                    manualMore = attempt == 4
                 }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else error = friendly(it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = friendly(e)
+            }
             loading = false
         }
     }

@@ -20,9 +20,6 @@ class DiscoveryPaginationTest {
         yield()
         feed.loadMore()
         yield()
-        assertTrue(feed.manualMore)
-        feed.loadMore()
-        yield()
         assertEquals(listOf(null, "a", "b"), calls)
         assertFalse(feed.hasMore)
     }
