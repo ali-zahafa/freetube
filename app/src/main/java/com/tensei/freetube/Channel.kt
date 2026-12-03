@@ -349,6 +349,10 @@ fun ChannelScreen(
     onMessage: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
+    val channelName = state.details?.name
+    LaunchedEffect(state.url, channelName) {
+        channelName?.let(SearchHistory::visitChannel)
+    }
     val list = rememberLazyListState()
     val nearEnd by remember {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }

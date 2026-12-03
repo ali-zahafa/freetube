@@ -819,34 +819,29 @@ class SearchState(private val scope: CoroutineScope) {
         private set
     var submitted by mutableStateOf("")
         private set
-    var results by mutableStateOf<List<VideoItem>>(emptyList())
+    var feed by mutableStateOf(FeedState(scope) { FeedPage(emptyList(), null) })
         private set
+    val results get() = feed.videos
     var suggestions by mutableStateOf<List<String>>(emptyList())
         private set
     var suggestionsLoading by mutableStateOf(false)
         private set
-    var loading by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    val loading get() = feed.loading
+    val error get() = feed.error
     var generation by mutableStateOf(0)
         private set
     /** Upload date / type filters for the results; applied by YouTube itself. */
     var filters by mutableStateOf(SearchFilters())
         private set
-    private var job: Job? = null
     private var suggestJob: Job? = null
 
     fun reset() {
-        job?.cancel()
+        feed.reset()
         suggestJob?.cancel()
         query = ""
         submitted = ""
-        results = emptyList()
         suggestions = emptyList()
         suggestionsLoading = false
-        loading = false
-        error = null
     }
 
     fun updateQuery(text: String) {
@@ -857,10 +852,7 @@ class SearchState(private val scope: CoroutineScope) {
             suggestionsLoading = false
             if (submitted.isNotEmpty() || results.isNotEmpty() || error != null || loading) {
                 submitted = ""
-                results = emptyList()
-                error = null
-                loading = false
-                job?.cancel()
+                feed.reset()
             }
             return
         }
@@ -882,19 +874,11 @@ class SearchState(private val scope: CoroutineScope) {
     }
 
     private fun run(q: String) {
-        loading = true
-        error = null
-        job?.cancel()
+        feed.reset()
         val f = filters
-        job = scope.launch {
-            runCatching {
-                // No filters: the existing search, unchanged. With filters: YouTube's filtered search.
-                if (f.isActive) InnerTube.search(f.query(q), f.params()).videos else YouTube.search(q)
-            }
-                .onSuccess { results = it; generation++ }
-                .onFailure { error = YouTube.friendlyError(it) }
-            loading = false
-        }
+        feed = FeedState(scope) { next -> InnerTube.search(f.query(q), f.params(), next) }
+        generation++
+        feed.refresh()
     }
 
     fun submit() {
@@ -1132,7 +1116,7 @@ fun SearchScreen(
             state.loading && state.results.isEmpty() -> Box(Modifier.fillMaxWidth().padding(top = 48.dp), Alignment.Center) {
                 CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(36.dp))
             }
-            state.error != null -> EmptyState(
+            state.error != null && state.results.isEmpty() -> EmptyState(
                 icon = Icons.Rounded.CloudOff,
                 title = "Search didn't load",
                 body = state.error.orEmpty(),
@@ -1216,6 +1200,7 @@ fun SearchScreen(
                     )
                 }
             }
+            state.results.isEmpty() && state.feed.hasMore -> PageTail(state.feed)
             state.results.isEmpty() -> EmptyState(
                 icon = Icons.Rounded.History,
                 title = "Nothing found",
@@ -1240,6 +1225,7 @@ fun SearchScreen(
                     }
                     onOpen(video)
                 })
+                item { PageTail(state.feed) }
             }
             }
         }
