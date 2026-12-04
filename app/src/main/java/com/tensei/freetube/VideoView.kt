@@ -119,6 +119,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -278,9 +279,10 @@ fun VideoContent(
         }
     }
     val channelVideo = state.details?.item ?: state.current
+    val openedTitle = remember(state.current?.id) { state.current?.title.orEmpty() }
     val canBrowse = interactive && channelVideo != null && channelVideo.localUri == null
     var channelPanel by remember(state.current?.id) { mutableStateOf(false) }
-    if (channelPanel && channelVideo != null) TvChannelPanel(channelVideo, state.details?.related.orEmpty(),
+    if (channelPanel && channelVideo != null) TvChannelPanel(channelVideo, openedTitle, state.details?.related.orEmpty(),
         onOpen = { channelPanel = false; state.open(it) }, close = { channelPanel = false })
     val tvKeys = Modifier.onPreviewKeyEvent { e ->
         if (!TvMode.isTv || !interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -934,7 +936,8 @@ fun VideoContent(
         if (canBrowse && channelVideo != null && !channelPanel) {
             androidx.compose.material3.TextButton(
                 onClick = { channelPanel = true },
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).tvFocusRing()
+                modifier = Modifier.align(androidx.compose.ui.AbsoluteAlignment.BottomRight)
+                    .absolutePadding(right = 12.dp, bottom = if (controlsVisible) 90.dp else 12.dp).tvFocusRing()
             ) {
                 coil.compose.AsyncImage(model = channelVideo.feedAvatar(), contentDescription = null,
                     modifier = Modifier.size(28.dp).clip(androidx.compose.foundation.shape.CircleShape))

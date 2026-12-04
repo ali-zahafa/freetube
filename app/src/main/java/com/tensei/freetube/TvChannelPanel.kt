@@ -11,10 +11,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.saveable.rememberSaveable
 
 @Composable
-internal fun TvChannelPanel(current: VideoItem, related: List<VideoItem>, onOpen: (VideoItem) -> Unit, close: () -> Unit) {
+internal fun TvChannelPanel(current: VideoItem, openedTitle: String, related: List<VideoItem>, onOpen: (VideoItem) -> Unit, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val url = current.channelUrl
     val focus = remember { FocusRequester() }
@@ -33,36 +33,55 @@ internal fun TvChannelPanel(current: VideoItem, related: List<VideoItem>, onOpen
         }
     }
     DisposableEffect(feed) { feed.ensureLoaded(); onDispose { feed.reset() } }
-    val series = TvChannelQueue.series(current.title)
-    var matches by remember(current.id) { mutableStateOf(emptyList<VideoItem>()) }
-    LaunchedEffect(current.id, url) {
-        if (series != null) {
-            matches = try {
-                InnerTube.search("$series ${current.channel}", null).videos.filter { it.sameChannel(current) }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+    var channelTab by rememberSaveable(current.id) { mutableStateOf(false) }
+    val same = related.filter { it.sameChannel(current) }
+    // The card, player and channel may provide localized titles for the same video ID.
+    val titles = (listOf(openedTitle, current.title) +
+        (feed.videos + same).filter { it.id == current.id }.map { it.title }).distinct()
+    val series = titles.firstNotNullOfOrNull(TvChannelQueue::series)
+    val search = remember(current.id, series, current.channel) {
+        FeedState(scope) { token ->
+            if (series == null) FeedPage(emptyList(), null) else
+                InnerTube.search("$series ${current.channel}", null, token)
         }
     }
-    val same = related.filter { it.sameChannel(current) }
-    val videos = TvChannelQueue.following(current, (feed.videos + same).distinctBy { it.id }, matches)
+    DisposableEffect(search) { search.ensureLoaded(); onDispose { search.reset() } }
+    val videos = if (channelTab) feed.videos.filter { it.id != current.id } else
+        TvChannelQueue.following(current.id, titles, feed.videos + same + search.videos.filter { it.sameChannel(current) })
     Dialog(onDismissRequest = close) {
         Surface(shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).padding(16.dp)) {
                 Row {
-                    Text(if (series == null) current.channel else "$series · ${current.channel}",
-                        Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = close, modifier = Modifier.focusRequester(focus).tvFocusRing()) { Text("Close") }
+                    Text(current.channel, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.titleMedium)
+                    FilterChip(selected = !channelTab, onClick = { channelTab = false },
+                        modifier = Modifier.focusRequester(focus).tvFocusRing(), label = { Text("التالي") })
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(selected = channelTab, onClick = { channelTab = true },
+                        modifier = Modifier.tvFocusRing(), label = { Text("القناة") })
+                    TextButton(onClick = close, modifier = Modifier.tvFocusRing()) { Text("Close") }
                 }
                 LaunchedEffect(Unit) { focus.requestFocus() }
-                LazyColumn {
-                    items(videos, key = { it.id }) { video -> VideoRow(video, onClick = { onOpen(video) }) }
-                    if (videos.isEmpty() && !feed.loading && !feed.hasMore && feed.error == null) item {
-                        Text(if (series == null) "No more channel videos available." else "No later episodes found.")
+                key(channelTab) {
+                    LazyColumn {
+                        items(videos, key = { it.id }) { video -> VideoRow(video, onClick = { onOpen(video) }) }
+                        if (channelTab) {
+                            item { PageTail(feed) }
+                        } else {
+                            if (videos.isEmpty() && !feed.loading && !search.loading) item {
+                                Text(if (series == null) "تعذّر تحديد اسم المسلسل ورقم الحلقة من العنوان."
+                                    else "لم نجد حلقات تالية من نفس المسلسل في النتائج المحمّلة.")
+                            }
+                            if (videos.isEmpty() && search.hasMore && !search.loading && search.error == null) item {
+                                TextButton(onClick = search::loadMore) { Text("المزيد من نتائج البحث عن الحلقات") }
+                            } else item { PageTail(search) }
+                            if (feed.loading || feed.hasMore || feed.error != null) item {
+                                if (feed.loading) CircularProgressIndicator()
+                                else TextButton(onClick = { if (feed.hasMore) feed.loadMore() else feed.refresh() }) {
+                                    Text("بحث في المزيد من فيديوهات القناة")
+                                }
+                            }
+                        }
                     }
-                    if (feed.error != null) item {
-                        TextButton(onClick = { if (feed.hasMore) feed.loadMore() else feed.refresh() }) { Text("Retry") }
-                    } else if (feed.hasMore && videos.isEmpty()) item {
-                        TextButton(onClick = feed::loadMore) { Text("Search older uploads") }
-                    } else item { PageTail(feed) }
                 }
             }
         }

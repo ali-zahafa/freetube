@@ -19,15 +19,17 @@ internal object TvChannelQueue {
         return terms.joinToString(" ").ifBlank { null }
     }
 
-    fun following(current: VideoItem, uploads: List<VideoItem>, searchHits: List<VideoItem>): List<VideoItem> {
-        val series = series(current.title)
-        val number = number(current.title)
-        val index = uploads.indexOfFirst { it.id == current.id }
-        val order = if (index < 0) uploads else uploads.take(index).asReversed() + uploads.drop(index + 1)
-        if (series == null || number == null) return order.filter { it.id != current.id }.distinctBy { it.id }
-        return (order + searchHits).distinctBy { it.id }.filter { video ->
-            val title = series(video.title)
-            video.id != current.id && title != null && title == series && (number(video.title) ?: -1) > number
-        }.sortedBy { number(it.title) }
+    fun following(currentId: String, titles: List<String>, candidates: List<VideoItem>): List<VideoItem> {
+        val identities = titles.mapNotNull { title ->
+            val series = series(title) ?: return@mapNotNull null
+            val episode = number(title) ?: return@mapNotNull null
+            series to episode
+        }.toMap()
+        if (identities.isEmpty()) return emptyList()
+        return candidates.mapNotNull { video ->
+            val currentEpisode = identities[series(video.title)] ?: return@mapNotNull null
+            val episode = number(video.title) ?: return@mapNotNull null
+            if (video.id == currentId || episode <= currentEpisode) null else episode to video
+        }.distinctBy { it.second.id }.sortedBy { it.first }.map { it.second }
     }
 }
