@@ -1,4 +1,4 @@
-name: FreeTube TV release
+name: freetubeTV release
 
 on:
   push:
@@ -106,7 +106,7 @@ jobs:
           fi
 
           mkdir -p release
-          cp "$apk" "release/freetube-tv-v$version.apk"
+          cp "$apk" "release/freetubeTV-$version.apk"
           printf '%s\n' "$badging" "$certificates" "Verified signing certificate matches supplied release keystore." > release/verification.txt
 
       - uses: actions/upload-artifact@v4
@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
           version="$(grep -m1 'versionName = ' app/build.gradle.kts | cut -d '"' -f2)"
           tag="tv-v$version"
-          apk="freetube-$tag.apk"
+          apk="freetubeTV-$version.apk"
           notes="docs/releases/$tag.md"
           release_notes=(--generate-notes)
           if [[ -f "$notes" ]]; then
@@ -157,9 +157,14 @@ jobs:
           else
             gh release create "$tag" "release/$apk" \
               --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-              --latest=false --title "FreeTube TV $version" "${release_notes[@]}"
+              --latest=false --title "freetubeTV $version" "${release_notes[@]}"
           fi
 
+          # Bridge the first TV updater, which recognizes only the original TV asset name.
+          if [[ "$tag" == tv-v2.6.7 ]]; then
+            cp "release/$apk" "release/freetube-$tag.apk"
+            gh release upload "$tag" "release/freetube-$tag.apk" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir downloaded
           cmp "release/$apk" "downloaded/$apk"
           gh release edit "$tag" --draft=false --latest=false

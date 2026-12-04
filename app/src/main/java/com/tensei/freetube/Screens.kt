@@ -1005,6 +1005,8 @@ fun SearchScreen(
                 val tvActivity = androidx.activity.compose.LocalActivity.current as? MainActivity
                 androidx.compose.material3.TextButton(onClick = { keyboard?.hide(); tvActivity?.startVoiceSearch() },
                     modifier = Modifier.tvFocusRing()) { Text("🎙 " + I18n.t("voice_search", "Voice search")) }
+                androidx.compose.material3.TextButton(onClick = { keyboard?.hide(); tvActivity?.toggleRemotePointer() },
+                    modifier = Modifier.tvFocusRing()) { Text("Pointer") }
                 // Filters: upload date and type. Highlighted while any filter is active.
                 Spacer(Modifier.width(6.dp))
                 Box(

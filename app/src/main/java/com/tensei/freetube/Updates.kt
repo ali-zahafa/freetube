@@ -218,7 +218,8 @@ class UpdateState(private val scope: CoroutineScope) {
                     val assets = release.optJSONArray("assets") ?: continue
                     for (j in 0 until assets.length()) {
                         val asset = assets.getJSONObject(j)
-                        if (asset.optString("name") == "freetube-$tag.apk") {
+                        if (asset.optString("name") == "freetubeTV-${tag.removePrefix("tv-v")}.apk" ||
+                            asset.optString("name") == "freetube-$tag.apk") {
                             return UpdateInfo(tag.removePrefix("tv-v"), tag, release.optString("body"),
                                 asset.getString("browser_download_url"), asset.optLong("size"))
                         }
@@ -307,7 +308,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
     val cancel = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.ui.window.Dialog(onDismissRequest = { state.dismiss() }) {
         Column(Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(18.dp)).padding(20.dp)) {
-            Text("FreeTube TV ${update.version}", style = MaterialTheme.typography.titleLarge)
+            Text("freetubeTV ${update.version}", style = MaterialTheme.typography.titleLarge)
             Text(state.error ?: update.notes, maxLines = 4, overflow = TextOverflow.Ellipsis)
             if (state.downloading) LinearProgressIndicator(progress = { state.progress })
             Button(modifier = Modifier.focusRequester(install).tvFocusRing(), enabled = !state.downloading,

@@ -21,7 +21,12 @@ internal fun TvChannelPanel(current: VideoItem, related: List<VideoItem>, onOpen
     val feed = remember(url, current.id) {
         var channel: ChannelDetails? = null
         FeedState(scope) { next ->
-            if (url == null) FeedPage(emptyList(), null) else {
+            val id = current.channelId()
+            if (id != null) {
+                val page = InnerTube.channelVideos(id, next)
+                page.copy(videos = page.videos.map { it.copy(channel = current.channel,
+                    channelUrl = url, avatar = it.avatar ?: current.avatar) })
+            } else if (url == null) FeedPage(emptyList(), null) else {
                 val details = channel ?: YouTube.channel(url).also { channel = it }
                 YouTube.channelVideos(details, next)
             }

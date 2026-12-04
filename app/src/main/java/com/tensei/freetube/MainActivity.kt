@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
     fun startVoiceSearch() {
         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search FreeTube TV")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search freetubeTV")
         try { speech.launch(intent) }
         catch (_: android.content.ActivityNotFoundException) {
             android.widget.Toast.makeText(this, "Voice recognition is unavailable on this box. Use the keyboard.", android.widget.Toast.LENGTH_LONG).show()
