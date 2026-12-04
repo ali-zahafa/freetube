@@ -132,6 +132,43 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val remotePointer by lazy { TvRemotePointer(this) }
+    var voiceQuery by mutableStateOf<String?>(null)
+    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            voiceQuery = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }
+        }
+    }
+
+    fun startVoiceSearch() {
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Search FreeTube TV")
+        try { speech.launch(intent) }
+        catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "Voice recognition is unavailable on this box. Use the keyboard.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun toggleRemotePointer() = remotePointer.toggle()
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_VOICE_ASSIST, android.view.KeyEvent.KEYCODE_SEARCH,
+            android.view.KeyEvent.KEYCODE_ASSIST -> {
+                if (event.action == android.view.KeyEvent.ACTION_UP) startVoiceSearch()
+                return true
+            }
+        }
+        return remotePointer.handle(event) || super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) remotePointer.hide()
+        return super.dispatchGenericMotionEvent(event)
+    }
+
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     internal var playerHolder: PlayerState? = null
@@ -351,7 +388,29 @@ fun FreeTubeApp() {
 
 
     LaunchedEffect(tab) { if (tab == Tab.Shorts && player.isPlaying) player.togglePlay() }
-    LaunchedEffect(openSearch) { if (openSearch) search.reset() }
+    val tvActivity = activity as MainActivity
+    LaunchedEffect(openSearch, tvActivity.voiceQuery) {
+        val query = tvActivity.voiceQuery
+        if (query != null) {
+            if (!openSearch) {
+                player.expanded = false
+                player.fullscreen = false
+                player.portraitFullscreen = false
+                signingIn = false
+                openSettings = false
+                openHistory = false
+                openPlaylist = null
+                openChannel = null
+                shortsEntry = null
+                openAllSubscriptions = false
+                openSearch = true
+            } else {
+                search.updateQuery(query)
+                search.submit()
+                tvActivity.voiceQuery = null
+            }
+        } else if (!openSearch) search.reset()
+    }
 
     var channelState by remember { mutableStateOf<ChannelState?>(null) }
     val playlistFeed = remember(openPlaylist?.id) { openPlaylist?.let { lib.playlistFeed(it.id) } }

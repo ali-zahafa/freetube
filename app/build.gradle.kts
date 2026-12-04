@@ -10,15 +10,15 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.tensei.freetube"
+        applicationId = "com.tensei.freetube.tv"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 36
         val repository = providers.environmentVariable("GITHUB_REPOSITORY").orNull.orEmpty()
         require(repository.isEmpty() || Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(repository))
         buildConfigField("String", "REPOSITORY", "\"$repository\"")
-        versionCode = 265
-        versionName = "2.6.5"
+        versionCode = 266
+        versionName = "2.6.6"
     }
 
     val releaseKeystore = providers.environmentVariable("ANDROID_RELEASE_KEYSTORE").orNull

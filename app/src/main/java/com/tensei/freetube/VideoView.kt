@@ -277,11 +277,26 @@ fun VideoContent(
             runCatching { tvPlayFocus.requestFocus() }
         }
     }
+    val channelVideo = state.details?.item ?: state.current
+    val canBrowse = interactive && channelVideo != null && channelVideo.localUri == null
+    var channelPanel by remember(state.current?.id) { mutableStateOf(false) }
+    if (channelPanel && channelVideo != null) TvChannelPanel(channelVideo, state.details?.related.orEmpty(),
+        onOpen = { channelPanel = false; state.open(it) }, close = { channelPanel = false })
     val tvKeys = Modifier.onPreviewKeyEvent { e ->
         if (!TvMode.isTv || !interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        if (canBrowse && e.key == Key.DirectionDown && (!controlsVisible || tvBoxFocused)) {
+            channelPanel = true
+            return@onPreviewKeyEvent true
+        }
         if (controlsVisible) touched()
         when (e.key) {
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> when {
+                !controlsVisible && canBrowse -> {
+                    controlsVisible = true
+                    touched()
+                    channelPanel = true
+                    true
+                }
                 controlsVisible && !tvBoxFocused -> false
                 else -> {
                     if (controlsVisible) state.togglePlay()
@@ -332,7 +347,15 @@ fun VideoContent(
     }
     // Only the active player: a hidden, non-interactive instance (e.g. watch page behind fullscreen) would trap focus invisibly.
     val tvFocusable = if (TvMode.isTv && interactive) Modifier.focusRequester(tvFocus).onFocusChanged { tvBoxFocused = it.isFocused; tvFocusInside = it.hasFocus }.focusable() else Modifier
-    Box(modifier.background(Color.Black).then(tvKeys).then(tvFocusable).onGloballyPositioned { pip?.videoBounds = it.boundsInWindow() }.pointerInput(state, portraitEdgeScrub) {
+    Box(modifier.background(Color.Black).then(tvKeys).then(tvFocusable).pointerInput(canBrowse) {
+        if (canBrowse) awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll &&
+                    event.changes.any { it.scrollDelta.y > 0f }) channelPanel = true
+            }
+        }
+    }.onGloballyPositioned { pip?.videoBounds = it.boundsInWindow() }.pointerInput(state, portraitEdgeScrub) {
         val doubleTapMs = viewConfiguration.doubleTapTimeoutMillis
         val holdSpeedMs = Motion.HoldSpeedMs
         coroutineScope {
@@ -906,6 +929,16 @@ fun VideoContent(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                 )
+            }
+        }
+        if (canBrowse && channelVideo != null && !channelPanel) {
+            androidx.compose.material3.TextButton(
+                onClick = { channelPanel = true },
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).tvFocusRing()
+            ) {
+                coil.compose.AsyncImage(model = channelVideo.feedAvatar(), contentDescription = null,
+                    modifier = Modifier.size(28.dp).clip(androidx.compose.foundation.shape.CircleShape))
+                Text(" ▾ " + channelVideo.channel.take(24), color = Color.White)
             }
         }
     }

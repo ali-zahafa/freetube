@@ -1,9 +1,9 @@
-name: Android release
+name: FreeTube TV release
 
 on:
   push:
-    branches: [main]
-    paths: [docs/releases/v2.6.5.md]
+    branches: [tv-edition]
+    paths: ['docs/releases/tv-v*.md', '.github/workflows/release.yml', 'app/**']
   workflow_dispatch:
     inputs:
       publish:
@@ -99,14 +99,14 @@ jobs:
           ! grep -q '^application-debuggable' <<< "$manifest"
           badging="$(sed -n '1p' <<< "$manifest")"
           version="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
-          [[ "$badging" == "package: name='com.tensei.freetube'"* ]]
+          [[ "$badging" == "package: name='com.tensei.freetube.tv'"* ]]
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            [[ "$GITHUB_REF_NAME" == "tv-v$version" ]]
           fi
 
           mkdir -p release
-          cp "$apk" "release/freetube-v$version.apk"
+          cp "$apk" "release/freetube-tv-v$version.apk"
           printf '%s\n' "$badging" "$certificates" "Verified signing certificate matches supplied release keystore." > release/verification.txt
 
       - uses: actions/upload-artifact@v4
@@ -135,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(grep -m1 'versionName = ' app/build.gradle.kts | cut -d '"' -f2)"
-          tag="v$version"
+          tag="tv-v$version"
           apk="freetube-$tag.apk"
           notes="docs/releases/$tag.md"
           release_notes=(--generate-notes)
@@ -144,7 +144,7 @@ jobs:
           fi
 
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$tag" == v2.6.5 ]]
+            test -f "$notes"
             if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               echo "Release already exists"; exit 0
             fi
@@ -157,10 +157,10 @@ jobs:
           else
             gh release create "$tag" "release/$apk" \
               --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-              --title "freetube $version" "${release_notes[@]}"
+              --latest=false --title "FreeTube TV $version" "${release_notes[@]}"
           fi
 
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir downloaded
           cmp "release/$apk" "downloaded/$apk"
-          gh release edit "$tag" --draft=false
+          gh release edit "$tag" --draft=false --latest=false
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets

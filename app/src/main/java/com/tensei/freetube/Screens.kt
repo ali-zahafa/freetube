@@ -929,7 +929,7 @@ fun SearchScreen(
             keyboard?.show()
         }
     }
-    LaunchedEffect(Unit) { showSearchKeyboard() }
+    LaunchedEffect(Unit) { searchFocus.requestFocus() }
 
 
 
@@ -1002,6 +1002,9 @@ fun SearchScreen(
                         ) { Icon(Icons.Rounded.Close, "Clear", tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp)) }
                     }
                 }
+                val tvActivity = androidx.activity.compose.LocalActivity.current as? MainActivity
+                androidx.compose.material3.TextButton(onClick = { keyboard?.hide(); tvActivity?.startVoiceSearch() },
+                    modifier = Modifier.tvFocusRing()) { Text("🎙 " + I18n.t("voice_search", "Voice search")) }
                 // Filters: upload date and type. Highlighted while any filter is active.
                 Spacer(Modifier.width(6.dp))
                 Box(
