@@ -6,7 +6,6 @@ on:
       - ad-link-extractor-v2
     paths:
       - "AdLinkExtractor-2.0-Android-Source.zip"
-      - ".github/workflows/ad-link-extractor.yml"
   workflow_dispatch:
 
 permissions:
