@@ -169,3 +169,6 @@ jobs:
           cmp "release/$apk" "downloaded/$apk"
           gh release edit "$tag" --draft=false --latest=false
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,isDraft,assets
+          if [[ "$tag" == tv-v2.6.9 ]]; then
+            gh release edit v2.6.5 --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          fi

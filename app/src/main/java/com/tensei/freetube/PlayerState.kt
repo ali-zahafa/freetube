@@ -1,5 +1,8 @@
 package com.tensei.freetube
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.content.ContentResolver
 import android.net.Uri
 import android.content.ComponentName
@@ -42,7 +45,7 @@ import kotlinx.coroutines.withContext
 
 @Stable
 @OptIn(UnstableApi::class)
-class PlayerState(private val scope: CoroutineScope) {
+class PlayerState(private val scope: CoroutineScope, private val openYouTubeTv: (String) -> Boolean) {
     var controller by mutableStateOf<MediaController?>(null)
         internal set
 
@@ -374,7 +377,11 @@ class PlayerState(private val scope: CoroutineScope) {
                     if (!isActive || current?.id != item.id) return@launch
                     Log.w(TAG, "details failed for ${item.id}", it)
                     error = YouTube.friendlyError(it)
-                    if (startPlayback && item.localUri == null &&
+                    if (it is org.schabi.newpipe.extractor.exceptions.SignInConfirmNotBotException &&
+                        !isMusicMode && expanded && (startPlayback || fullscreen)) {
+                        controller?.pause()
+                        if (!openYouTubeTv(item.id)) switchWebPlayer(true)
+                    } else if (startPlayback && item.localUri == null &&
                         it !is java.io.IOException && it !is kotlinx.coroutines.CancellationException) {
                         switchWebPlayer(true)
                     }
@@ -1364,11 +1371,24 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 }
 
+private fun openOfficialYouTubeTv(context: Context, videoId: String): Boolean {
+    val url = Uri.parse("https://www.youtube.com/watch").buildUpon().appendQueryParameter("v", videoId).build()
+    val intent = Intent(Intent.ACTION_VIEW, url).setPackage("com.google.android.youtube.tv")
+    return try {
+        context.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
 @Composable
 fun rememberPlayerState(): PlayerState {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state = remember { PlayerState(scope) }
+    val state = remember(context, scope) { PlayerState(scope) { id -> openOfficialYouTubeTv(context, id) } }
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
