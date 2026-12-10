@@ -51,6 +51,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".preview"
+            versionNameSuffix = "-recovery-test.1"
         }
         release {
             isMinifyEnabled = true

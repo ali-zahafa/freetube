@@ -6,13 +6,19 @@ import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
+import androidx.media3.common.Timeline
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
+import java.io.IOException
 
 object StreamRecovery {
     // Compose-observable state is required here: PlayerState observes recovery completion
@@ -45,6 +51,46 @@ internal class StreamRecoverer(
     private var lastId: String? = null
     private var attempt = 0
     private var activeRecovery = false
+
+    private var firstFailure: String? = null
+    private var latestFailure: String? = null
+    private var firstRequest: android.net.Uri? = null
+    private val loads = object : AnalyticsListener {
+        override fun onLoadError(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+            error: IOException,
+            wasCanceled: Boolean,
+        ) {
+            val timeline = eventTime.timeline
+            if (wasCanceled || eventTime.windowIndex !in 0 until timeline.windowCount) return
+            val window = timeline.getWindow(eventTime.windowIndex, Timeline.Window())
+            if (window.mediaItem.mediaId != player.currentMediaItem?.mediaId) return
+            val http = httpStatus(error) ?: return
+            val request = loadEventInfo.dataSpec.uri
+            val track = when {
+                mediaLoadData.dataType == C.DATA_TYPE_MANIFEST -> "manifest"
+                mediaLoadData.trackType == C.TRACK_TYPE_AUDIO -> "audio"
+                mediaLoadData.trackType == C.TRACK_TYPE_VIDEO -> "video"
+                else -> mediaLoadData.trackFormat?.sampleMimeType ?: "unknown"
+            }
+            val protocol = when (window.manifest) {
+                is androidx.media3.exoplayer.dash.manifest.DashManifest -> "DASH"
+                is androidx.media3.exoplayer.hls.HlsManifest -> "HLS"
+                else -> "unknown"
+            }
+            val entry = "$http $track/$protocol @${eventTime.eventPlaybackPositionMs}ms"
+            if (firstFailure == null) {
+                firstFailure = entry
+                firstRequest = request
+            }
+            val comparison = if (request == firstRequest) "same URL" else "different URL"
+            latestFailure = "$entry ($comparison)"
+        }
+    }
+
+    init { player.addAnalyticsListener(loads) }
 
     private val stall = BufferingProgress()
     private val checkStall = object : Runnable {
@@ -81,6 +127,9 @@ internal class StreamRecoverer(
         generation.invalidate()
         StreamRecovery.recovering = null
         lastId = id
+        firstFailure = null
+        latestFailure = null
+        firstRequest = null
         attempt = 0
         activeRecovery = false
         id?.let(StreamRecovery::reset)
@@ -101,6 +150,7 @@ internal class StreamRecoverer(
         activeRecovery = false
         StreamRecovery.recovering = null
         main.removeCallbacksAndMessages(null)
+        player.removeAnalyticsListener(loads)
         player.removeListener(this)
     }
 
@@ -230,11 +280,11 @@ internal class StreamRecoverer(
     }
 
     private fun diagnosticMessage(id: String, status: Int, stage: Int): String {
-        val meta = PlayerFallback.metadata(id)
         val route = StreamRecovery.routeFor(id)?.name ?: "Default"
-        val tokenStatus = FreeTubeApplication.poTokenGenerator.lastStatus.name
-        val reason = PlayerFallback.lastFailureReason(id)?.let { " | reason=$it" } ?: ""
-        return "Playback could not recover. [client=${meta?.clientName ?: "NewPipe"} | route=$route | poToken=$tokenStatus | http=$status | positionMs=${player.currentPosition} | stage=$stage$reason]"
+        val reason = PlayerFallback.lastFailureReason(id)?.substringAfterLast(" | ") ?: "unknown"
+        return "First load error: ${firstFailure ?: "unobserved"}\n" +
+            "Last load error: ${latestFailure ?: "unobserved"}\n" +
+            "Recovery $stage: $route | HTTP $status\n$reason"
     }
 
     private fun httpStatus(error: Throwable): Int? =
