@@ -1017,6 +1017,7 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
         itagItem: ItagItem?,
         durationSeconds: Long,
         mediaItem: MediaItem,
+        progressiveFactory: DataSource.Factory = dataSourceFactory,
     ): MediaSource {
         if (itagItem != null && durationSeconds > 0) {
             val segmented = runCatching {
@@ -1039,7 +1040,7 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
             if (segmented != null) return segmented
         }
 
-        return ProgressiveMediaSource.Factory(dataSourceFactory)
+        return ProgressiveMediaSource.Factory(progressiveFactory)
             .also { factory -> recoveryPolicy?.let(factory::setLoadErrorHandlingPolicy) }
             .createMediaSource(mediaItem.buildUpon().setUri(url).build())
     }
@@ -1056,9 +1057,7 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
 
     private fun source(stream: Stream, durationSec: Long, mediaItem: MediaItem): MediaSource {
         val factory = if (durationSec > 0) onDemandDataSourceFactory else dataSourceFactory
-        return ProgressiveMediaSource.Factory(factory)
-            .also { progressive -> recoveryPolicy?.let(progressive::setLoadErrorHandlingPolicy) }
-            .createMediaSource(mediaItem.buildUpon().setUri(stream.content).build())
+        return directSource(stream.content, stream.itagItem, durationSec, mediaItem, factory)
     }
 }
 
