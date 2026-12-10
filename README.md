@@ -16,7 +16,7 @@
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](#english)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
-## [تحميل freetube v2.6.4 لأندرويد · Download the Android APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
+## [تحميل freetube v2.6.6 لأندرويد · Download the Android APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.6/freetube-v2.6.6.apk)
 
 **لمستخدمي v2.6.0 Preview:** النسخة الرسمية تُثبّت كتطبيق منفصل ببيانات مستقلة. يمكنك الاحتفاظ بالنسخة التجريبية للوصول إلى سجلّها.
 
@@ -43,6 +43,10 @@ If Google Play Protect offers a scan, choose **Scan app** and follow the result 
 Home and Shorts suggest videos based on your recent searches and watch history. Channels you watch more often or more fully get more weight. With an empty history, both feeds show general suggestions. Personalization is free and works when signed out.
 
 Built with Kotlin, Jetpack Compose and AndroidX Media3 (ExoPlayer).
+
+### What's new in freetube 2.6.6
+
+Copy a public Facebook video or Reel link and return to FreeTube to download it. If a file is unavailable, open the Facebook page inside the app. Copy a Spotify track link to download matching YouTube audio at the best available original quality. When the recording is uncertain, choose a result. The download comes from YouTube.
 
 ### What's new in freetube 2.6.4
 
@@ -105,7 +109,7 @@ Tap the picture-in-picture window, then tap the headphones to close the floating
 
 ### 📥 Download
 
-[Download the signed freetube v2.6.4 APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
+[Download the signed freetube v2.6.6 APK](https://github.com/ali-zahafa/freetube/releases/download/v2.6.6/freetube-v2.6.6.apk)
 
 ### 🛠️ Build from source
 
@@ -129,6 +133,10 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk` (JDK 21 and th
 بتلاقي في الرئيسية والريلز (Shorts) اقتراحات مبنية على آخر عمليات البحث وسجلّ المشاهدة. القنوات اللي بتتفرّج عليها أكتر أو بتكمّل فيديوهاتها ليها وزن أكبر. لو السجل فاضي، بتظهر اقتراحات عامة. الميزة مجانية وبتشتغل من غير تسجيل دخول.
 
 مبني بـ Kotlin و Jetpack Compose ومشغّل AndroidX Media3 (ExoPlayer).
+
+### الجديد في freetube 2.6.6
+
+انسخ رابط فيديو أو ريل عام من فيسبوك وارجع إلى FreeTube لبدء التنزيل. إذا تعذّر التحميل يمكنك فتح صفحة فيسبوك داخل التطبيق. انسخ رابط أغنية من Spotify لتنزيل الصوت المطابق من يوتيوب بأفضل جودة أصلية متاحة. إذا تعددت النتائج يمكنك اختيار التسجيل. مصدر ملف الصوت هو يوتيوب.
 
 ### الجديد في freetube 2.6.4
 
@@ -189,7 +197,7 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk` (JDK 21 and th
 
 ### 📥 التحميل
 
-[تحميل ملف APK الموقّع لإصدار freetube v2.6.4](https://github.com/ali-zahafa/freetube/releases/download/v2.6.4/freetube-v2.6.4.apk)
+[تحميل ملف APK الموقّع لإصدار freetube v2.6.6](https://github.com/ali-zahafa/freetube/releases/download/v2.6.6/freetube-v2.6.6.apk)
 
 </div>
 

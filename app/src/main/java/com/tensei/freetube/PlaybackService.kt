@@ -916,6 +916,15 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
             return fallback.createMediaSource(mediaItem)
         }
         val route = StreamRecovery.routeFor(mediaItem.mediaId)
+        if (route == StreamRecovery.Route.ExtractedHls || route == StreamRecovery.Route.ExtractedDash ||
+            route == StreamRecovery.Route.ExtractedMuxed) {
+            val info = checkNotNull(StreamCache.get(mediaItem.mediaId))
+            return when (route) {
+                StreamRecovery.Route.ExtractedHls -> hlsFactory().createMediaSource(mediaItem.buildUpon().setUri(info.hlsUrl).build())
+                StreamRecovery.Route.ExtractedDash -> dashFactory().createMediaSource(mediaItem.buildUpon().setUri(info.dashMpdUrl).build())
+                else -> source(checkNotNull(StreamSelection.pick(info).muxed), info.duration, mediaItem)
+            }
+        }
         if (route == null && StreamCache.get(mediaItem.mediaId)?.let { StreamSelection.pick(it).isPlayable } == true) {
             return originalSources.createMediaSource(mediaItem)
         }

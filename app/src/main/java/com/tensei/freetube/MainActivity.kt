@@ -139,6 +139,8 @@ class MainActivity : ComponentActivity() {
     internal var pipController: PipController? = null
     internal var intentHandler: ((Intent) -> Unit)? = null
     internal var clipboardVideo by mutableStateOf<YouTubeLinkTarget?>(null)
+    internal var sharedMedia by mutableStateOf<SharedMedia?>(null)
+    private var lastShared: Pair<SharedMedia, Long>? = null
     private var checkedClipboard = false
     private var explicitVideoLink: YouTubeLinkTarget? = null
     private var lastClipboardVideo: Pair<YouTubeLinkTarget, Long>? = null
@@ -242,12 +244,22 @@ class MainActivity : ComponentActivity() {
             clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
         ) return
         val item = clip.getItemAt(0)
-        val target = parseClipboardVideo(item.text?.toString() ?: item.uri?.toString().orEmpty()) ?: return
+        val raw = item.text?.toString() ?: item.uri?.toString().orEmpty()
         val timestamp = if (Build.VERSION.SDK_INT >= 26) clip.description.timestamp else 0L
+        SharedMedia.parse(raw)?.let { link ->
+            val entry = link to timestamp
+            if (explicitTarget == null && entry != lastShared) {
+                clipboardVideo = null
+                sharedMedia = link
+            }
+            lastShared = entry
+            return
+        }
+        val target = parseClipboardVideo(raw) ?: return
         val entry = target to timestamp
         if (lastClipboardVideo == entry) return
         lastClipboardVideo = entry
-        if (target != explicitTarget) clipboardVideo = target
+        if (target != explicitTarget) { sharedMedia = null; clipboardVideo = target }
     }
 
     private fun setHighestRefreshRate() {
@@ -516,6 +528,10 @@ fun FreeTubeApp() {
         mainActivity?.intentHandler = { parseIncomingIntent(it)?.let(::openVideoLink) }
         parseIncomingIntent(mainActivity?.intent)?.let(::openVideoLink)
         onDispose { mainActivity?.intentHandler = null }
+    }
+
+    mainActivity?.sharedMedia?.let { link ->
+        androidx.compose.runtime.key(link) { SharedMediaDialog(link) { mainActivity.sharedMedia = null } }
     }
 
     mainActivity?.clipboardVideo?.let { target ->
