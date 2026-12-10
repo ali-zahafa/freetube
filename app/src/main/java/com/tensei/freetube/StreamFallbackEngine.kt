@@ -22,7 +22,7 @@ object StreamRecovery {
     var failed: Pair<String, String>? by androidx.compose.runtime.mutableStateOf(null)
         internal set
 
-    internal enum class Route { DirectProgressive, Muxed, Hls, Dash }
+    internal enum class Route { DirectProgressive, Muxed, Hls, Dash, ExtractedMuxed, ExtractedHls, ExtractedDash }
 
     private val routes = android.util.LruCache<String, Route>(64)
     fun reset(videoId: String) {
@@ -45,6 +45,35 @@ internal class StreamRecoverer(
     private var lastId: String? = null
     private var attempt = 0
     private var activeRecovery = false
+
+    private val stall = BufferingProgress()
+    private val checkStall = object : Runnable {
+        override fun run() {
+            if (!watchBuffering()) return
+            if (stall.sample(android.os.SystemClock.elapsedRealtime(), player.currentPosition, player.bufferedPosition)) {
+                Log.w(TAG, "Buffer stopped advancing at ${player.currentPosition} ms; stage=$attempt")
+                recover(-1)
+            }
+            scheduleCheck()
+        }
+    }
+
+    private fun watchBuffering() = !activeRecovery && player.playWhenReady &&
+        player.playbackState == Player.STATE_BUFFERING &&
+        player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+        player.currentMediaItem?.localConfiguration?.uri?.scheme != "file" &&
+        StreamRecovery.failed?.first != player.currentMediaItem?.mediaId
+
+    private fun scheduleCheck() {
+        main.removeCallbacks(checkStall)
+        if (watchBuffering()) main.postDelayed(checkStall, 2000) else stall.reset()
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) stall.reset()
+        if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) scheduleCheck()
+    }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId
@@ -80,6 +109,10 @@ internal class StreamRecoverer(
         if (status !in setOf(400, 403, 404, 410) &&
             error.errorCode != PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
             error.errorCode != PlaybackException.ERROR_CODE_IO_UNSPECIFIED) return
+        recover(status)
+    }
+
+    private fun recover(status: Int) {
         val item = player.currentMediaItem ?: return
         if (item.localConfiguration?.uri?.scheme == "file") return
         val id = item.mediaId
@@ -120,19 +153,20 @@ internal class StreamRecoverer(
                         StreamCache.getOrLoad(id)
                         null
                     }
-                    2 -> {
+                    2, 3, 4 -> {
                         val info = StreamCache.get(id) ?: StreamCache.getOrLoad(id)
                         val picked = StreamSelection.pick(info)
                         when {
-                            picked.muxed != null -> StreamRecovery.Route.Muxed
-                            !info.hlsUrl.isNullOrBlank() -> StreamRecovery.Route.Hls
-                            else -> error("No muxed or HLS route available for stage 2")
+                            stage == 2 && !info.hlsUrl.isNullOrBlank() -> StreamRecovery.Route.ExtractedHls
+                            stage == 3 && !info.dashMpdUrl.isNullOrBlank() -> StreamRecovery.Route.ExtractedDash
+                            stage == 4 && picked.muxed != null -> StreamRecovery.Route.ExtractedMuxed
+                            else -> error("Source unavailable for stage $stage")
                         }
                     }
                     else -> {
                         evictFailedCache(id)
                         StreamCache.invalidate(id)
-                        val clientIndex = stage - 3
+                        val clientIndex = stage - 5
                         check(PlayerFallback.forceClientFallback(id, clientIndex)) {
                             "No playable direct stream from fallback clients"
                         }
@@ -200,7 +234,7 @@ internal class StreamRecoverer(
         val route = StreamRecovery.routeFor(id)?.name ?: "Default"
         val tokenStatus = FreeTubeApplication.poTokenGenerator.lastStatus.name
         val reason = PlayerFallback.lastFailureReason(id)?.let { " | reason=$it" } ?: ""
-        return "Playback could not recover. [client=${meta?.clientName ?: "NewPipe"} | route=$route | poToken=$tokenStatus | http=$status | stage=$stage$reason]"
+        return "Playback could not recover. [client=${meta?.clientName ?: "NewPipe"} | route=$route | poToken=$tokenStatus | http=$status | positionMs=${player.currentPosition} | stage=$stage$reason]"
     }
 
     private fun httpStatus(error: Throwable): Int? =
@@ -210,6 +244,6 @@ internal class StreamRecoverer(
 
     private companion object {
         const val TAG = "freetubeRecovery"
-        const val MAX_ATTEMPTS = 6
+        const val MAX_ATTEMPTS = 8
     }
 }
