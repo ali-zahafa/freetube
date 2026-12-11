@@ -40,6 +40,8 @@ object PlayerFallback {
         val audioItagItem: ItagItem?,
         val muxedItagItem: ItagItem?,
         val durationSeconds: Long,
+        /** itag 18 (360p muxed progressive): the token-exempt last-resort floor. */
+        val floorUrl: String? = null,
     )
 
     /** Playable URLs from the Innertube response; never require a second NewPipe extraction. */
@@ -64,11 +66,14 @@ object PlayerFallback {
         val muxed = muxedFormat?.optString("url")
         val video = videoFormat?.optString("url")
         val audio = audioFormat?.optString("url")
+        val floor = urls("formats").firstOrNull { it.optInt("itag", -1) == 18 }
+            ?.optString("url")
         val hls = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("https://") }
         val dash = streaming.optString("dashManifestUrl").takeIf { it.startsWith("https://") }
-        if (muxed == null && (video == null || audio == null) && hls == null && dash == null) return null
+        if (muxed == null && (video == null || audio == null) && hls == null && dash == null &&
+            floor == null) return null
 
-        listOfNotNull(muxed, video, audio, hls, dash).forEach {
+        listOfNotNull(muxed, video, audio, hls, dash, floor).forEach {
             Net.registerMediaUserAgent(it, saved.source.userAgent)
         }
         val durationSeconds = saved.answer.optJSONObject("videoDetails")
@@ -83,6 +88,7 @@ object PlayerFallback {
             audioItagItem = audioFormat?.let { directItagItem(it, ItagItem.ItagType.AUDIO) },
             muxedItagItem = muxedFormat?.let { directItagItem(it, ItagItem.ItagType.VIDEO) },
             durationSeconds = durationSeconds,
+            floorUrl = floor,
         )
     }
 
@@ -145,6 +151,35 @@ object PlayerFallback {
 
     fun metadata(videoId: String): SourceMetadata? = sourceMetadata[videoId]
 
+    /** The video the player is currently loading media for, used to refresh a dead URL. */
+    @Volatile
+    var currentVideoId: String? = null
+
+    /**
+     * A googlevideo URL stops serving after roughly a minute of media, so a chunk request
+     * that starts past that point answers 403. Ask for a new player response and hand back
+     * the URL of the same itag: byte offsets stay valid because the same itag is the same
+     * file, so the caller can retry the identical range against the fresh URL.
+     */
+    internal fun freshStreamUrl(videoId: String, itag: String?): String? {
+        cacheGenerations.invalidate(videoId)
+        cache.remove(videoId)
+        val answer = fetchFallback(videoId) ?: return null
+        val streaming = answer.optJSONObject("streamingData") ?: return null
+        fun formats(key: String): List<JSONObject> {
+            val array = streaming.optJSONArray(key) ?: return emptyList()
+            return (0 until array.length()).mapNotNull(array::optJSONObject)
+                .filter { it.optString("url").startsWith("https://") }
+        }
+        val wanted = itag?.toIntOrNull()
+        val all = formats("formats") + formats("adaptiveFormats")
+        val match = if (wanted != null) all.firstOrNull { it.optInt("itag", -1) == wanted }
+        else all.maxByOrNull { it.optLong("bitrate", 0L) }
+        val url = match?.optString("url")?.takeIf { it.startsWith("https://") } ?: return null
+        sourceMetadata[videoId]?.userAgent?.let { Net.registerMediaUserAgent(url, it) }
+        return url
+    }
+
     fun currentVisitorData(): String? =
         sourceMetadata.values.firstOrNull { !it.visitorData.isNullOrBlank() }?.visitorData
 
@@ -157,6 +192,8 @@ object PlayerFallback {
         cacheGenerations.invalidateAll()
         cache.clear(); forcedClients.clear(); sourceMetadata.clear(); failureReasons.clear()
     }
+
+    internal fun fallbackClientCount(): Int = fallbackClients().size
 
     fun forceClientFallback(videoId: String, clientIndex: Int = 0): Boolean {
         val token = cacheGenerations.snapshot(videoId)
@@ -252,19 +289,31 @@ object PlayerFallback {
         return result
     }
 
+    /**
+     * Ordered by how likely the client is to hand back a URL that keeps working.
+     *
+     * YouTube now gates most clients behind a GVS PO token: without one the media URL
+     * stops serving after roughly a minute of media. IOS_PRODUCER and VISIONOS are the
+     * two clients that ask for no token at all, and IOS_PRODUCER is the only one that
+     * plays "made for kids" videos. ANDROID_VR is kept last on purpose: version 1.65.10
+     * is token-gated for every format, so its URLs are the ones that die at ~60s.
+     */
     private fun fallbackClients(): List<ClientConfig> = listOf(
+        ClientConfig("IOS_PRODUCER", "92", "0.147.945",
+            "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            "iPhone", "18.3.2.22D82", "Apple", "iPhone16,2", "MOBILE"),
+        ClientConfig("VISIONOS", "101", "1.02",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            "visionOS", "26.5.23O471", "Apple", "RealityDevice17,1", "MOBILE"),
+        ClientConfig("TVHTML5", "7", "7.20260707.07.00",
+            "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+            "Tizen", "4.0.0.2", "Samsung", "SmartTV", "TV"),
+        ClientConfig("IOS", "5", "21.26.4",
+            "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            "iPhone", "18.3.2.22D82", "Apple", "iPhone16,2", "MOBILE"),
         ClientConfig("ANDROID_VR", "28", "1.65.10",
             "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             "Android", "12L", "Oculus", "Quest 3", "MOBILE"),
-        ClientConfig("TVHTML5", "7", "7.20260213.00.00",
-            "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
-            "Tizen", "4.0.0.2", "Samsung", "SmartTV", "TV"),
-        ClientConfig("IOS", "5", "21.10.3",
-            "com.google.ios.youtube/21.10.3 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-            "iPhone", "18.1.0.22B83", "Apple", "iPhone16,2", "MOBILE"),
-        ClientConfig("WEB_EMBEDDED_PLAYER", "56", "1.20260213.00.00",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            "Windows", "10.0", "", "", "DESKTOP"),
     )
 
     private fun videoIdFrom(requestBody: ByteArray?): String? {

@@ -147,7 +147,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (failed != null && failed.first == current?.id) {
                     error = failed.second
                     isBuffering = false
-                    if (!webPlayerEnabled) switchWebPlayer(true)
+                    // Stay on ExoPlayer: the web player is a manual choice from the error panel.
                 }
             }
         }
@@ -1281,8 +1281,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (StreamRecovery.failed?.first == vid) {
                     errorFromPlayback = true
                     error = StreamRecovery.failed?.second
-                        ?: "Direct stream unavailable${status?.let { " (HTTP $it)" }.orEmpty()}. Opening YouTube web player."
-                    if (!webPlayerEnabled) switchWebPlayer(true)
+                        ?: "Direct stream unavailable${status?.let { " (HTTP $it)" }.orEmpty()}. Tap the web player button to play it in the browser."
                 }
                 return
             }

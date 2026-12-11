@@ -22,7 +22,7 @@ object StreamRecovery {
     var failed: Pair<String, String>? by androidx.compose.runtime.mutableStateOf(null)
         internal set
 
-    internal enum class Route { DirectProgressive, Muxed, Hls, Dash, ExtractedMuxed, ExtractedHls, ExtractedDash }
+    internal enum class Route { DirectProgressive, Muxed, Hls, Dash, ExtractedMuxed, ExtractedHls, ExtractedDash, Floor }
 
     private val routes = android.util.LruCache<String, Route>(64)
     fun reset(videoId: String) {
@@ -45,6 +45,7 @@ internal class StreamRecoverer(
     private var lastId: String? = null
     private var attempt = 0
     private var activeRecovery = false
+    private var lastRecoveryPosition = 0L
 
     private val stall = BufferingProgress()
     private val checkStall = object : Runnable {
@@ -71,12 +72,20 @@ internal class StreamRecoverer(
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) stall.reset()
+        // A recovery that actually bought playback time should not spend the whole budget:
+        // once playback runs well past the position we resumed at, start counting again.
+        if (!activeRecovery && attempt > 0 && player.isPlaying &&
+            player.currentPosition - lastRecoveryPosition > PROGRESS_RESET_MS
+        ) {
+            attempt = 0
+        }
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
             events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) scheduleCheck()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId
+        PlayerFallback.currentVideoId = id
         if (id == lastId) return
         generation.invalidate()
         StreamRecovery.recovering = null
@@ -163,6 +172,25 @@ internal class StreamRecoverer(
                             else -> error("Source unavailable for stage $stage")
                         }
                     }
+                    9 -> {
+                        // Guaranteed floor: itag 18 (360p muxed progressive) is
+                        // token-exempt, so it keeps playing in ExoPlayer even
+                        // when every gated route 403s. Walk the client ladder
+                        // until a response actually carries it.
+                        evictFailedCache(id)
+                        StreamCache.invalidate(id)
+                        var floor: String? = null
+                        for (clientIndex in 0 until PlayerFallback.fallbackClientCount()) {
+                            // Each call scans from clientIndex to the end of the
+                            // ladder; if that found nothing playable, later
+                            // (narrower) scans cannot either.
+                            if (!PlayerFallback.forceClientFallback(id, clientIndex)) break
+                            floor = PlayerFallback.directStreams(id)?.floorUrl
+                            if (floor != null) break
+                        }
+                        check(floor != null) { "No itag 18 floor stream from fallback clients" }
+                        StreamRecovery.Route.Floor
+                    }
                     else -> {
                         evictFailedCache(id)
                         StreamCache.invalidate(id)
@@ -225,6 +253,7 @@ internal class StreamRecoverer(
         player.seekTo(index, positionMs)
         player.prepare()
         player.playWhenReady = playWhenReady
+        lastRecoveryPosition = positionMs
         activeRecovery = false
         StreamRecovery.recovering = null
     }
@@ -244,6 +273,7 @@ internal class StreamRecoverer(
 
     private companion object {
         const val TAG = "freetubeRecovery"
-        const val MAX_ATTEMPTS = 8
+        const val MAX_ATTEMPTS = 9
+        const val PROGRESS_RESET_MS = 20_000L
     }
 }
