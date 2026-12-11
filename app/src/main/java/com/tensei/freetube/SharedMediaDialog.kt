@@ -98,12 +98,30 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(message)
                 facebookVideo?.formats?.forEach { format ->
+                    val size = SharedMediaResolver.formatSize(format.sizeBytes)
                     TextButton(onClick = {
                         runCatching {
                             SharedMediaResolver.downloadFormat(context, format, facebookVideo?.title.orEmpty())
                         }.onSuccess { trackDownload(it) }
                             .onFailure { message = failed }
-                    }) { Text(label("Download video ${format.label} (MP4)", "تحميل فيديو ${format.label} (MP4)")) }
+                    }) {
+                        Text(
+                            label("Download video ${format.label} (MP4)", "تحميل فيديو ${format.label} (MP4)") +
+                                (size?.let { " · $it" } ?: "")
+                        )
+                    }
+                }
+                facebookVideo?.formats?.firstOrNull { !it.audioOnly }?.let { best ->
+                    TextButton(onClick = {
+                        message = label("Extracting audio…", "جاري استخراج الصوت…")
+                        scope.launch {
+                            try {
+                                extractFacebookAudio(context, best.url, facebookVideo?.title.orEmpty())
+                                message = label("Audio saved to Downloads.", "تم حفظ الصوت في التنزيلات.")
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { message = label("Audio extraction failed.", "فشل استخراج الصوت.") }
+                        }
+                    }) { Text(label("Audio only (M4A)", "صوت فقط (M4A)")) }
                 }
                 choices.forEach { video ->
                     TextButton(onClick = { selected = video }) { Text("${video.title} · ${video.channel}") }

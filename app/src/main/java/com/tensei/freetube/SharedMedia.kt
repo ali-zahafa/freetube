@@ -4,9 +4,13 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.webkit.CookieManager
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -34,15 +38,28 @@ internal data class SharedMedia(val url: HttpUrl, val spotifyId: String? = null)
     }
 }
 
-/** One downloadable progressive file for a Facebook video. */
-internal data class FacebookFormat(val label: String, val url: String, val hd: Boolean)
+/** One downloadable file for a Facebook video (progressive MP4, or audio-only M4A). */
+internal data class FacebookFormat(
+    val label: String,
+    val url: String,
+    val hd: Boolean,
+    val sizeBytes: Long? = null,
+    val audioOnly: Boolean = false,
+)
 
 internal data class FacebookVideo(val title: String, val formats: List<FacebookFormat>)
 
 internal object SharedMediaResolver {
     private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
-    private const val mobileAgent =
-        "Mozilla/5.0 (Linux; Android 13; SM-S931B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val probeClient = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+
+    /**
+     * Current Chrome-for-Android UA. The default WebView UA carries the `wv`
+     * marker and Facebook serves it a broken, black-screen page, so the
+     * internal browser and every request must present as plain Chrome.
+     */
+    const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; SM-S931B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36"
     private const val desktopAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -58,11 +75,26 @@ internal object SharedMediaResolver {
         return segments.firstOrNull { it.all(Char::isDigit) && it.length >= 10 }
     }
 
+    /**
+     * Mobile-site equivalent for the internal browser. The www reel/watch app
+     * black-screens in WebView; m.facebook.com pages are server-rendered and
+     * play reliably. Share/fb.watch links keep their URL (they redirect, and
+     * the browser rewrites the landing page the same way).
+     */
+    fun mobileRewrite(url: HttpUrl): String {
+        if (!SharedMedia.facebookHost(url.host)) return url.toString()
+        videoIdFrom(url)?.let { return "https://m.facebook.com/watch/?v=$it" }
+        if (url.host == "m.facebook.com") return url.toString()
+        return url.newBuilder().host("m.facebook.com").build().toString()
+    }
+
     private val formatKeys = listOf(
         "playable_url_quality_hd" to true,
         "browser_native_hd_url" to true,
+        "hd_src" to true,
         "playable_url" to false,
         "browser_native_sd_url" to false,
+        "sd_src" to false,
     )
 
     fun isMediaUrl(raw: String): Boolean {
@@ -70,29 +102,88 @@ internal object SharedMediaResolver {
         return url.isHttps && url.port == 443 && url.host.endsWith(".fbcdn.net")
     }
 
+    /**
+     * The `efg` query param is base64 JSON naming the rendition, e.g.
+     * {"vencode_tag":"progressive_hd"} / "dash_h264_..._video" / "..._audio".
+     * It is the only reliable way to tell a progressive file (audio+video)
+     * from a DASH video-only track, and HD from SD.
+     */
+    fun vencodeTag(url: HttpUrl): String? {
+        val efg = url.queryParameter("efg") ?: return null
+        val decoded = decodeBase64Url(efg) ?: return null
+        return Regex(""""vencode_tag"\s*:\s*"([^"]+)"""").find(decoded)?.groupValues?.get(1)
+    }
+
+    /** Identity of one rendition across re-requests (signature params rotate). */
+    fun renditionKey(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: return url.substringBefore('?')
+        return vencodeTag(parsed) ?: parsed.pathSegments.lastOrNull().orEmpty()
+    }
+
+    /**
+     * Classify one fbcdn media URL the page requested. Returns null for DASH
+     * segments and video-only tracks (downloading those yields a silent or
+     * partial file). The signature query (oh/oe/_nc_*) is KEPT — stripping it
+     * was why every download 403'd; only the range params are dropped.
+     */
+    fun classifyMediaUrl(raw: String): FacebookFormat? {
+        val url = raw.toHttpUrlOrNull() ?: return null
+        if (!isMediaUrl(raw)) return null
+        val path = url.encodedPath.lowercase()
+        if (path.endsWith(".m4s") || path.endsWith(".mpd") || path.endsWith(".ts")) return null
+        val clean = url.newBuilder()
+            .removeAllQueryParameters("bytestart")
+            .removeAllQueryParameters("byteend")
+            .build().toString()
+        val tag = vencodeTag(url)?.lowercase()
+        return when {
+            tag != null && "audio" in tag -> FacebookFormat("Audio", clean, hd = false, audioOnly = true)
+            tag != null && "progressive" in tag -> {
+                val hd = "hd" in tag
+                FacebookFormat(if (hd) "HD" else "SD", clean, hd)
+            }
+            tag != null -> null // DASH video-only track or other non-progressive rendition
+            path.endsWith(".m4a") -> FacebookFormat("Audio", clean, hd = false, audioOnly = true)
+            path.endsWith(".mp4") -> FacebookFormat("SD", clean, hd = false)
+            else -> null
+        }
+    }
+
+    /**
+     * Collapse everything detected for one video to at most best HD + best SD
+     * + best audio. Input order is trust order: first entry per class wins.
+     */
+    fun collapseFormats(formats: List<FacebookFormat>): List<FacebookFormat> {
+        val seen = HashSet<String>()
+        val unique = formats.filter { seen.add(renditionKey(it.url) + "|" + it.audioOnly) }
+        val result = mutableListOf<FacebookFormat>()
+        unique.firstOrNull { it.hd && !it.audioOnly }?.let(result::add)
+        unique.firstOrNull { !it.hd && !it.audioOnly }?.let(result::add)
+        unique.firstOrNull { it.audioOnly }?.let(result::add)
+        return result
+    }
+
     /** Progressive HD/SD files embedded in a Facebook page's JSON payloads. */
     fun extractFormats(html: String): List<FacebookFormat> {
-        val found = LinkedHashMap<String, FacebookFormat>()
+        val found = mutableListOf<FacebookFormat>()
         for ((key, hd) in formatKeys) {
+            // First match per key only: reel pages embed other reels' URLs
+            // further down, and those are not this video.
             val pattern = Regex(""""$key"\s*:\s*("(?:\\.|[^"\\])*")""")
             for (match in pattern.findAll(html)) {
                 val value = runCatching { JSONTokener(match.groupValues[1]).nextValue().toString() }.getOrNull() ?: continue
                 if (!isMediaUrl(value)) continue
-                val dedupeKey = value.substringBefore('?')
-                if (dedupeKey !in found) {
-                    found[dedupeKey] = FacebookFormat(if (hd) "HD" else "SD", value, hd)
-                }
+                found += FacebookFormat(if (hd) "HD" else "SD", value, hd)
+                break
             }
         }
-        val doc = runCatching { Jsoup.parse(html) }.getOrNull()
-        doc?.select("meta[property=og:video:secure_url], meta[property=og:video:url], meta[property=og:video]")
-            ?.forEach { meta ->
-                val value = meta.attr("content")
-                if (isMediaUrl(value) && value.substringBefore('?') !in found) {
-                    found[value.substringBefore('?')] = FacebookFormat("SD", value, false)
-                }
-            }
-        return found.values.sortedByDescending { it.hd }
+        if (found.isEmpty()) {
+            val doc = runCatching { Jsoup.parse(html) }.getOrNull()
+            doc?.select("meta[property=og:video:secure_url], meta[property=og:video:url], meta[property=og:video]")
+                ?.firstOrNull { isMediaUrl(it.attr("content")) }
+                ?.let { found += FacebookFormat("SD", it.attr("content"), false) }
+        }
+        return collapseFormats(found)
     }
 
     private fun fetch(initial: HttpUrl, agent: String, allowed: (String) -> Boolean): Pair<HttpUrl, String>? {
@@ -101,8 +192,11 @@ internal object SharedMediaResolver {
             if (!url.isHttps || url.port != 443 || !allowed(url.host)) return null
             val request = Request.Builder().url(url)
                 .header("User-Agent", agent)
-                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
                 .header("Accept-Language", "ar,en;q=0.8")
+                .header("Upgrade-Insecure-Requests", "1")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Dest", "document")
                 .build()
             val result = runCatching {
                 client.newCall(request).execute().use { response ->
@@ -110,8 +204,14 @@ internal object SharedMediaResolver {
                         response.isRedirect -> response.header("Location")?.let { url.resolve(it) } to null
                         response.isSuccessful -> {
                             val body = response.body ?: return@use null to null
-                            if (body.source().request(8L * 1024 * 1024 + 1)) null to null
-                            else url to body.string()
+                            // Facebook pages routinely exceed 8 MB; read a
+                            // capped prefix (the JSON payloads sit early)
+                            // instead of failing the whole fetch.
+                            val cap = 20L * 1024 * 1024
+                            val source = body.source()
+                            source.request(cap + 1)
+                            val buffer = source.buffer
+                            url to buffer.readUtf8(minOf(buffer.size, cap))
                         }
                         else -> null to null
                     }
@@ -125,7 +225,50 @@ internal object SharedMediaResolver {
     }
 
     private fun page(initial: HttpUrl, allowed: (String) -> Boolean): String =
-        fetch(initial, mobileAgent, allowed)?.second ?: error("Page unavailable")
+        fetch(initial, MOBILE_UA, allowed)?.second ?: error("Page unavailable")
+
+    /**
+     * Size of one media file via a 1-byte range GET. Returns bytes > 0,
+     * 0 when alive but size unknown, -1 when the URL is dead (403/404/410).
+     */
+    suspend fun probeSize(url: String, cookie: String? = null): Long = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder().url(url)
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", "https://m.facebook.com/")
+                .header("Range", "bytes=0-0")
+                .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                when {
+                    response.code in setOf(403, 404, 410) -> -1L
+                    !response.isSuccessful -> 0L
+                    else -> {
+                        val range = response.header("Content-Range")
+                        val total = range?.substringAfterLast('/')?.toLongOrNull()
+                        total ?: if (response.code == 200) response.body?.contentLength()?.takeIf { it > 0 } ?: 0L else 0L
+                    }
+                }
+            }
+        }.getOrDefault(0L)
+    }
+
+    /** Probe all formats in parallel, drop dead ones, attach sizes. */
+    suspend fun withSizes(formats: List<FacebookFormat>, cookie: String? = null): List<FacebookFormat> =
+        coroutineScope {
+            formats.map { format ->
+                async {
+                    val size = probeSize(format.url, cookie)
+                    if (size < 0) null else format.copy(sizeBytes = size.takeIf { it > 0 })
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+    fun formatSize(bytes: Long?): String? {
+        if (bytes == null || bytes <= 0) return null
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1) "%.1f MB".format(mb) else "%.0f KB".format(bytes / 1024.0)
+    }
 
     /**
      * Direct extraction for public videos, yt-dlp style: resolve the id, then read the
@@ -139,29 +282,33 @@ internal object SharedMediaResolver {
         var title = ""
         if (id == null) {
             // Share / fb.watch links carry no id; follow them once to learn it.
-            val landed = fetch(link.url, mobileAgent, allowed)
+            val landed = fetch(link.url, MOBILE_UA, allowed)
             if (landed != null) {
                 id = videoIdFrom(landed.first)
                 title = ogTitle(landed.second)
-                extractFormats(landed.second).takeIf { it.isNotEmpty() }?.let {
-                    return@withContext FacebookVideo(title.ifBlank { "Facebook video" }, it)
+                val formats = withSizes(extractFormats(landed.second))
+                if (formats.isNotEmpty()) {
+                    return@withContext FacebookVideo(title.ifBlank { "Facebook video" }, formats)
                 }
             }
         }
         val pages = buildList {
             if (id != null) {
-                add("https://m.facebook.com/watch/?v=$id" to mobileAgent)
-                add("https://www.facebook.com/watch/?v=$id" to desktopAgent)
+                add("https://m.facebook.com/watch/?v=$id" to MOBILE_UA)
             }
             val encoded = URLEncoder.encode(link.url.toString(), "UTF-8")
             add("https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false" to desktopAgent)
+            add(link.url.toString() to MOBILE_UA)
+            if (id != null) {
+                add("https://www.facebook.com/watch/?v=$id" to desktopAgent)
+            }
             add(link.url.toString() to desktopAgent)
         }
         for ((pageUrl, agent) in pages) {
             val url = pageUrl.toHttpUrlOrNull() ?: continue
             val fetched = fetch(url, agent, allowed) ?: continue
             if (title.isBlank()) title = ogTitle(fetched.second)
-            val formats = extractFormats(fetched.second)
+            val formats = withSizes(extractFormats(fetched.second))
             if (formats.isNotEmpty()) {
                 return@withContext FacebookVideo(title.ifBlank { "Facebook video" }, formats)
             }
@@ -174,15 +321,26 @@ internal object SharedMediaResolver {
             Jsoup.parse(html).selectFirst("meta[property=og:title]")?.attr("content").orEmpty()
         }.getOrDefault("")
 
+    /** Cookies the internal browser holds, for downloads that need the session. */
+    fun sessionCookie(): String? =
+        runCatching {
+            val manager = CookieManager.getInstance()
+            listOf("https://www.facebook.com", "https://m.facebook.com")
+                .mapNotNull { manager.getCookie(it) }
+                .joinToString("; ").ifBlank { null }
+        }.getOrNull()
+
     /** Enqueue one format with Android DownloadManager; returns the download id. */
     fun downloadFormat(context: Context, format: FacebookFormat, title: String): Long {
         val safeTitle = title.replace(Regex("""[\\/:*?"<>|]"""), " ").trim().take(80)
-        val filename = (safeTitle.ifBlank { "Facebook video" }) + " ${format.label}.mp4"
+        val extension = if (format.audioOnly) "m4a" else "mp4"
+        val filename = (safeTitle.ifBlank { "Facebook video" }) + " ${format.label}.$extension"
         val request = DownloadManager.Request(Uri.parse(format.url)).setTitle(title.ifBlank { "Facebook video" })
-            .setMimeType("video/mp4")
-            .addRequestHeader("User-Agent", mobileAgent)
-            .addRequestHeader("Referer", "https://www.facebook.com/")
+            .setMimeType(if (format.audioOnly) "audio/mp4" else "video/mp4")
+            .addRequestHeader("User-Agent", MOBILE_UA)
+            .addRequestHeader("Referer", "https://m.facebook.com/")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        sessionCookie()?.let { request.addRequestHeader("Cookie", it) }
         if (android.os.Build.VERSION.SDK_INT >= 29 ||
             context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -222,4 +380,23 @@ internal object SharedMediaResolver {
             (title + words(video.channel)).containsAll(artist) && (title intersect versions).all { it in expected } &&
             track.seconds > 0 && kotlin.math.abs(track.seconds - video.durationSec) <= 3
     }
+}
+
+/** Minimal base64url decoder (java.util.Base64 needs API 26, minSdk is 24). */
+private fun decodeBase64Url(value: String): String? {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    val clean = value.trimEnd('=')
+    if (clean.isEmpty() || clean.any { it !in alphabet }) return null
+    val out = StringBuilder()
+    var buffer = 0
+    var bits = 0
+    for (char in clean) {
+        buffer = (buffer shl 6) or alphabet.indexOf(char)
+        bits += 6
+        if (bits >= 8) {
+            bits -= 8
+            out.append(((buffer shr bits) and 0xFF).toChar())
+        }
+    }
+    return out.toString()
 }

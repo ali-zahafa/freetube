@@ -1,5 +1,6 @@
 package com.tensei.freetube
 
+import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -10,9 +11,9 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -50,8 +51,10 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONTokener
 
 /**
@@ -59,6 +62,10 @@ import org.json.JSONTokener
  * persist, so an optional Facebook login unlocks gated videos), media files are
  * sniffed from network requests and page data, and a red download button offers
  * the detected formats.
+ *
+ * Two things make the video actually play, both learned from the 2.6.8 test:
+ * a plain Chrome UA (the default WebView UA's `wv` marker gets a black-screen
+ * page from Facebook) and the m.facebook.com page instead of the www app.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,9 +74,12 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
     val ar = LanguageSettings.effectiveLanguageCode().startsWith("ar")
     fun label(en: String, arabic: String) = if (ar) arabic else en
     val scope = rememberCoroutineScope()
-    val formats = remember(link) { mutableStateMapOf<String, FacebookFormat>() }
+    // Raw detections in trust order (page JSON playable URLs first, then
+    // sniffed requests); the sheet shows them collapsed to HD/SD/audio.
+    val detected = remember(link) { mutableStateListOf<FacebookFormat>() }
+    val formats = SharedMediaResolver.collapseFormats(detected)
     var pageTitle by remember(link) { mutableStateOf("") }
-    var currentUrl by remember(link) { mutableStateOf(link.url.toString()) }
+    var currentUrl by remember(link) { mutableStateOf(SharedMediaResolver.mobileRewrite(link.url)) }
     var canGoBack by remember(link) { mutableStateOf(false) }
     var canGoForward by remember(link) { mutableStateOf(false) }
     var loading by remember(link) { mutableStateOf(true) }
@@ -77,21 +87,52 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
     var status by remember(link) { mutableStateOf<String?>(null) }
     var webView by remember(link) { mutableStateOf<WebView?>(null) }
 
-    fun addFormat(format: FacebookFormat) {
-        val key = format.url.substringBefore('?')
-        val existing = formats[key]
-        if (existing == null || (format.hd && !existing.hd)) formats[key] = format
+    fun addFormat(format: FacebookFormat, trusted: Boolean) {
+        val key = SharedMediaResolver.renditionKey(format.url)
+        if (detected.any { SharedMediaResolver.renditionKey(it.url) == key && it.audioOnly == format.audioOnly }) return
+        if (trusted) detected.add(0, format) else detected.add(format)
+    }
+
+    fun trackDownload(job: Long) {
+        scope.launch {
+            status = label("Downloading in Android Downloads…", "جاري التحميل في تنزيلات أندرويد…")
+            val manager = checkNotNull(context.getSystemService(DownloadManager::class.java))
+            while (true) {
+                delay(1200)
+                val state = withContext(Dispatchers.IO) {
+                    manager.query(DownloadManager.Query().setFilterById(job))?.use {
+                        if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
+                    }
+                }
+                when (state) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        status = label("Downloaded to Android Downloads.", "تم التحميل في تنزيلات أندرويد.")
+                        break
+                    }
+                    null, DownloadManager.STATUS_FAILED -> {
+                        status = label(
+                            "Download failed. Play the video first, then try again.",
+                            "فشل التحميل. شغّل الفيديو الأول وبعدين جرّب تاني.",
+                        )
+                        break
+                    }
+                }
+            }
+        }
     }
 
     fun download(format: FacebookFormat) {
         showSheet = false
         runCatching { SharedMediaResolver.downloadFormat(context, format, pageTitle) }
-            .onSuccess { status = label("Downloading in Android Downloads…", "جاري التحميل في تنزيلات أندرويد…") }
+            .onSuccess { trackDownload(it) }
             .onFailure { status = label("Download failed.", "فشل التحميل.") }
     }
 
     fun downloadAudio() {
-        val best = formats.values.sortedByDescending { it.hd }.firstOrNull() ?: return
+        // A sniffed DASH audio track downloads directly; otherwise strip the
+        // audio out of the best progressive MP4 on-device.
+        formats.firstOrNull { it.audioOnly }?.let { download(it); return }
+        val best = formats.firstOrNull { !it.audioOnly } ?: return
         showSheet = false
         status = label("Extracting audio…", "جاري استخراج الصوت…")
         scope.launch {
@@ -101,6 +142,14 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { status = label("Audio extraction failed.", "فشل استخراج الصوت.") }
         }
+    }
+
+    // Probe sizes when the sheet opens; dead URLs are dropped from the sheet
+    // instead of being offered and failing silently.
+    var sheetFormats by remember(link) { mutableStateOf<List<FacebookFormat>?>(null) }
+    LaunchedEffect(showSheet) {
+        if (!showSheet) { sheetFormats = null; return@LaunchedEffect }
+        sheetFormats = SharedMediaResolver.withSizes(formats, SharedMediaResolver.sessionCookie())
     }
 
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -137,6 +186,11 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.mediaPlaybackRequiresUserGesture = false
+                                settings.userAgentString = SharedMediaResolver.MOBILE_UA
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.loadsImagesAutomatically = true
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 CookieManager.getInstance().setAcceptCookie(true)
@@ -153,15 +207,27 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
                                         view: WebView, request: WebResourceRequest,
                                     ): Boolean {
                                         val uri = request.url
-                                        return uri.scheme != "https" ||
-                                            !(SharedMedia.facebookHost(uri.host.orEmpty()) || uri.host == "fb.watch")
+                                        val host = uri.host.orEmpty()
+                                        if (uri.scheme != "https") return true
+                                        if (host == "fb.watch") return false
+                                        if (!SharedMedia.facebookHost(host)) return true
+                                        // Keep video pages on the mobile site,
+                                        // which plays in WebView; www black-screens.
+                                        if (host != "m.facebook.com") {
+                                            val parsed = uri.toString().toHttpUrlOrNull()
+                                            if (parsed != null && SharedMediaResolver.videoIdFrom(parsed) != null) {
+                                                view.loadUrl(SharedMediaResolver.mobileRewrite(parsed))
+                                                return true
+                                            }
+                                        }
+                                        return false
                                     }
 
                                     override fun shouldInterceptRequest(
                                         view: WebView, request: WebResourceRequest,
                                     ): WebResourceResponse? {
-                                        sniffMediaUrl(request.url)?.let { format ->
-                                            view.post { addFormat(format) }
+                                        SharedMediaResolver.classifyMediaUrl(request.url.toString())?.let { format ->
+                                            view.post { addFormat(format, trusted = false) }
                                         }
                                         return null
                                     }
@@ -176,12 +242,13 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
                                         currentUrl = url ?: currentUrl
                                         canGoBack = view.canGoBack()
                                         canGoForward = view.canGoForward()
+                                        CookieManager.getInstance().flush()
                                         view.evaluateJavascript(EXTRACT_JS) { result ->
-                                            parseExtracted(result).forEach(::addFormat)
+                                            parseExtracted(result).forEach { addFormat(it, trusted = true) }
                                         }
                                     }
                                 }
-                                loadUrl(link.url.toString())
+                                loadUrl(SharedMediaResolver.mobileRewrite(link.url))
                             }
                         },
                         onRelease = { it.stopLoading(); it.destroy() },
@@ -212,7 +279,7 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
                         Icon(Icons.Rounded.Download, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (formats.isEmpty()) label("No media detected yet", "لسه مفيش فيديو ظهر")
+                            if (formats.isEmpty()) label("Play the video to detect it", "شغّل الفيديو عشان يظهر")
                             else label("Download (${formats.size})", "تحميل (${formats.size})")
                         )
                     }
@@ -230,16 +297,41 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
-                formats.values.sortedByDescending { it.hd }.forEach { format ->
-                    TextButton(onClick = { download(format) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            label("Video ${format.label} (MP4)", "فيديو ${format.label} (MP4)"),
-                            Modifier.fillMaxWidth(),
+                val shown = sheetFormats
+                when {
+                    shown == null -> Text(
+                        label("Checking formats…", "جاري فحص الصيغ…"),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    shown.isEmpty() -> Text(
+                        label(
+                            "No working format yet. Play the video, then try again.",
+                            "لسه مفيش صيغة شغالة. شغّل الفيديو وبعدين جرّب تاني.",
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    else -> {
+                        shown.filter { !it.audioOnly }.forEach { format ->
+                            val size = SharedMediaResolver.formatSize(format.sizeBytes)
+                            TextButton(onClick = { download(format) }, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    label("Video ${format.label} (MP4)", "فيديو ${format.label} (MP4)") +
+                                        (size?.let { " · $it" } ?: ""),
+                                    Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        val audioSize = SharedMediaResolver.formatSize(
+                            shown.firstOrNull { it.audioOnly }?.sizeBytes
                         )
+                        TextButton(onClick = { downloadAudio() }, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                label("Audio only (M4A)", "صوت فقط (M4A)") +
+                                    (audioSize?.let { " · $it" } ?: ""),
+                                Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
-                }
-                TextButton(onClick = { downloadAudio() }, modifier = Modifier.fillMaxWidth()) {
-                    Text(label("Audio only (M4A)", "صوت فقط (M4A)"), Modifier.fillMaxWidth())
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -247,28 +339,16 @@ internal fun FacebookBrowserDialog(link: SharedMedia, dismiss: () -> Unit) {
     }
 }
 
-/** Progressive MP4 requests the page itself makes; range params are dropped for download. */
-private fun sniffMediaUrl(uri: Uri): FacebookFormat? {
-    val host = uri.host.orEmpty()
-    if (!host.endsWith(".fbcdn.net")) return null
-    val path = uri.path.orEmpty()
-    if (!path.endsWith(".mp4")) return null
-    val clean = uri.buildUpon().clearQuery().build().toString()
-    if (!SharedMediaResolver.isMediaUrl(clean)) return null
-    val hd = uri.getQueryParameter("bytestart") == null &&
-        (path.contains("hd", ignoreCase = true) || uri.toString().contains("quality_hd"))
-    return FacebookFormat(if (hd) "HD" else "SD", clean, hd)
-}
-
+// First match per key only: reel pages embed other reels' URLs further down.
 private const val EXTRACT_JS = """
 (function(){
   var h = document.documentElement.innerHTML;
-  var keys = ['playable_url_quality_hd','browser_native_hd_url','playable_url','browser_native_sd_url'];
+  var keys = ['playable_url_quality_hd','browser_native_hd_url','hd_src','playable_url','browser_native_sd_url','sd_src'];
   var out = [];
   keys.forEach(function(k){
-    var re = new RegExp('"' + k + '"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"', 'g');
-    var m;
-    while ((m = re.exec(h)) !== null) {
+    var re = new RegExp('"' + k + '"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)"');
+    var m = re.exec(h);
+    if (m) {
       try { out.push(k + '\t' + JSON.parse('"' + m[1] + '"')); } catch (e) {}
     }
   });
@@ -289,15 +369,19 @@ private fun parseExtracted(result: String?): List<FacebookFormat> {
 
 /** Audio-only: strip the video track from the progressive MP4 into Downloads. */
 @androidx.annotation.OptIn(UnstableApi::class)
-private suspend fun extractFacebookAudio(context: Context, videoUrl: String, title: String) {
+internal suspend fun extractFacebookAudio(context: Context, videoUrl: String, title: String) {
     val temp = withContext(Dispatchers.Main.immediate) {
         val output = File(context.cacheDir, "facebook-audio-${System.currentTimeMillis()}.m4a")
         val media = MediaItem.Builder().setUri(videoUrl).build()
         val item = EditedMediaItem.Builder(media).setRemoveVideo(true).build()
         val sequence = EditedMediaItemSequence.withAudioFrom(listOf(item))
+        val headers = buildMap {
+            put("Referer", "https://m.facebook.com/")
+            SharedMediaResolver.sessionCookie()?.let { put("Cookie", it) }
+        }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
-            .setDefaultRequestProperties(mapOf("Referer" to "https://www.facebook.com/"))
+            .setUserAgent(SharedMediaResolver.MOBILE_UA)
+            .setDefaultRequestProperties(headers)
         val factory = DefaultAssetLoaderFactory(
             context, DefaultDecoderFactory.Builder(context).build(), Clock.DEFAULT,
             DefaultMediaSourceFactory(http), DataSourceBitmapLoader.Builder(context).build(),
