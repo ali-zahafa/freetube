@@ -34,3 +34,6 @@
     public static *** d(...);
     public static *** i(...);
 }
+
+# Media3 discovers its optional FLAC extractor and renderer by class name.
+-keep class androidx.media3.decoder.flac.** { *; }

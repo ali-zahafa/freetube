@@ -1426,7 +1426,7 @@ private class ShortsPreloader(context: Context) {
     )
         .setLoadControl(loadControl)
         .setBandwidthMeter(PlaybackBandwidth.get())
-        .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        .setRenderersFactory(DefaultRenderersFactory(context).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER).setEnableDecoderFallback(true))
         .setDataSourceFactory(MediaCache.dataSourceFactory(context))
 
     private val manager = builder.build()

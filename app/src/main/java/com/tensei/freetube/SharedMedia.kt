@@ -37,6 +37,9 @@ internal object SharedMediaResolver {
     private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(15, TimeUnit.SECONDS).build()
     private const val agent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
 
+    class PageRejected(val status: Int) : java.io.IOException("HTTP $status")
+    class NoVideoFile : java.io.IOException("No public video file")
+
     private fun page(initial: HttpUrl, allowed: (String) -> Boolean): String {
         var url = initial
         repeat(5) {
@@ -45,7 +48,7 @@ internal object SharedMediaResolver {
                 if (response.isRedirect) {
                     url = requireNotNull(response.header("Location")?.let { url.resolve(it) })
                 } else {
-                    check(response.isSuccessful)
+                    if (!response.isSuccessful) throw PageRejected(response.code)
                     val body = checkNotNull(response.body)
                     val source = body.source()
                     check(!source.request(6L * 1024 * 1024 + 1))
@@ -60,7 +63,9 @@ internal object SharedMediaResolver {
         val html = page(link.url) { SharedMedia.facebookHost(it) || it == "fb.watch" }
         val doc = Jsoup.parse(html)
         val candidates = sequence {
-            for (key in listOf("browser_native_hd_url", "browser_native_sd_url", "playable_url_quality_hd", "playable_url")) {
+            for (node in doc.select("video[src], video source[src]")) yield(node.attr("src"))
+            for (node in doc.select("meta[itemprop=contentUrl]")) yield(node.attr("content"))
+            for (key in listOf("browser_native_hd_url", "browser_native_sd_url", "playable_url_quality_hd", "playable_url", "contentUrl")) {
                 val pattern = Regex(""""$key"\s*:\s*("(?:\\.|[^"\\])*")""")
                 for (match in pattern.findAll(html)) yield(JSONTokener(match.groupValues[1]).nextValue().toString())
             }
@@ -68,7 +73,7 @@ internal object SharedMediaResolver {
         }
         val media = candidates.mapNotNull { it.toHttpUrlOrNull() }.firstOrNull {
             it.isHttps && it.port == 443 && it.host.endsWith(".fbcdn.net")
-        } ?: error("No public video file")
+        } ?: throw NoVideoFile()
         val title = doc.selectFirst("meta[property=og:title]")?.attr("content").orEmpty().ifBlank { "Facebook video" }
         val filename = "Facebook-${System.currentTimeMillis()}.mp4"
         val request = DownloadManager.Request(Uri.parse(media.toString())).setTitle(title)

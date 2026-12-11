@@ -9,7 +9,14 @@ android {
         version = release(37) { minorApiLevel = 0 }
     }
 
+    sourceSets["main"].java.srcDir("flac/java")
+    externalNativeBuild.cmake {
+        path = file("flac/jni/CMakeLists.txt")
+        version = "3.22.1"
+    }
+
     defaultConfig {
+        externalNativeBuild.cmake.targets.add("flacJNI")
         applicationId = "com.tensei.freetube"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
@@ -128,6 +135,7 @@ dependencies {
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 
+    compileOnly("org.checkerframework:checker-qual:3.49.2")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.19.0")
     implementation("androidx.activity:activity-compose:1.13.0")
