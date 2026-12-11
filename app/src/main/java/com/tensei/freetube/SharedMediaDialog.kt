@@ -27,6 +27,7 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
     var message by remember(link) { mutableStateOf(label("Finding media…", "جاري البحث…")) }
     var choices by remember(link) { mutableStateOf(emptyList<VideoItem>()) }
     var selected by remember(link) { mutableStateOf<VideoItem?>(null) }
+    var showService by remember(link) { mutableStateOf(false) }
     var web by remember(link) { mutableStateOf(false) }
     val failed = label("Download unavailable.", "التحميل غير متاح.")
     LaunchedEffect(link) {
@@ -47,7 +48,11 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
                         message = label("Facebook video downloaded.", "تم تحميل فيديو فيسبوك.")
                         break
                     }
-                    if (status == null || status == DownloadManager.STATUS_FAILED) error("Download failed")
+                    if (status == null || status == DownloadManager.STATUS_FAILED) {
+                        message = label("Android could not finish saving the video.", "أندرويد مقدرش يكمل حفظ الفيديو.")
+                        showService = true
+                        break
+                    }
                 }
             } else {
                 val track = SharedMediaResolver.track(id)
@@ -59,7 +64,15 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
                 }
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { message = failed }
+        catch (e: Exception) {
+            showService = link.spotifyId == null
+            message = when {
+                !showService -> failed
+                e is SharedMediaResolver.PageRejected -> label("Facebook returned HTTP ${e.status}.", "فيسبوك رجّع HTTP ${e.status}.")
+                e is SharedMediaResolver.NoVideoFile -> label("This page did not include a public video file.", "الصفحة مفيهاش رابط ملف فيديو عام.")
+                else -> label("Could not fetch or queue the video.", "تعذّر جلب الفيديو أو إضافته للتنزيل.")
+            }
+        }
     }
     LaunchedEffect(selected) {
         val video = selected ?: return@LaunchedEffect
@@ -94,6 +107,18 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
         AlertDialog(onDismissRequest = dismiss, title = { Text(if (link.spotifyId == null) "Facebook" else "Spotify → YouTube") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(message)
+                if (showService) TextButton(onClick = {
+                    // The system browser handles the site's quality picker and file downloads.
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Facebook", link.url.toString()))
+                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://fdownloader.vn/en"))
+                    intent.putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+                    try { context.startActivity(intent) }
+                    catch (_: android.content.ActivityNotFoundException) {
+                        message = label("No browser available.", "مفيش متصفح متاح.")
+                    }
+                }) { Text(label("Copy link and open FDownloader", "انسخ الرابط وافتح FDownloader")) }
                 choices.forEach { video ->
                     TextButton(onClick = { selected = video }) { Text("${video.title} · ${video.channel}") }
                 }

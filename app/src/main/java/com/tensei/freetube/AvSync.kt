@@ -125,6 +125,8 @@ object AvSync {
 
 @OptIn(UnstableApi::class)
 class SyncedRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+    init { setExtensionRendererMode(EXTENSION_RENDERER_MODE_PREFER) }
+
     override fun buildVideoRenderers(
         context: Context,
         extensionRendererMode: Int,
