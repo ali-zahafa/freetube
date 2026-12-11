@@ -798,6 +798,8 @@ internal object YouTubeStreamHttp {
     private const val UA_ANDROID = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
     private const val UA_TV = "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15"
     private const val UA_WEB = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private const val UA_IOS_PRODUCER =
+        "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
     fun userAgentForUrl(url: String): String {
         Net.mediaUserAgent(url)?.let { return it }
@@ -805,6 +807,9 @@ internal object YouTubeStreamHttp {
         val clientParam = parsed.getQueryParameter("c").orEmpty().uppercase()
         val clientVersion = parsed.getQueryParameter("cver")?.takeIf { it.isNotBlank() }
         return when {
+            clientParam == "IOS_PRODUCER" -> clientVersion?.let {
+                "com.google.ios.youtubeproducer/$it (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            } ?: UA_IOS_PRODUCER
             clientParam == "VISIONOS" -> YoutubeParsingHelper.getVisionOsUserAgent(null)
             clientParam.contains("IOS") -> clientVersion?.let {
                 "com.google.ios.youtube/$it (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
@@ -826,10 +831,11 @@ internal object YouTubeStreamHttp {
             override fun createDataSource(): DataSource {
                 val base = OkHttpDataSource.Factory(Net.mediaClient).createDataSource()
                 return object : DataSource by base {
-                    override fun open(dataSpec: DataSpec): Long {
-                        val url = dataSpec.uri.toString()
+                    /** The User-Agent and headers depend on which client minted this URL. */
+                    private fun specFor(spec: DataSpec): DataSpec {
+                        val url = spec.uri.toString()
                         val ua = Net.mediaUserAgent(url) ?: userAgentForUrl(url)
-                        val headers = HashMap(dataSpec.httpRequestHeaders)
+                        val headers = HashMap(spec.httpRequestHeaders)
                         headers.keys.removeAll { it.equals("User-Agent", ignoreCase = true) }
                         headers["User-Agent"] = ua
 
@@ -852,16 +858,31 @@ internal object YouTubeStreamHttp {
                             headers["Cookie"] = cookies
                         }
 
-                        val updatedSpec = dataSpec.buildUpon()
-                            .setHttpRequestHeaders(headers)
-                            .build()
+                        return spec.buildUpon().setHttpRequestHeaders(headers).build()
+                    }
+
+                    override fun open(dataSpec: DataSpec): Long {
                         try {
-                            return base.open(updatedSpec)
+                            return base.open(specFor(dataSpec))
                         } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                            val parsed = Uri.parse(dataSpec.uri.toString())
                             Log.e(
                                 "freetubeHTTP",
-                                "Media HTTP ${error.responseCode}; host=${parsed.host}; client=$clientName; cver=${parsed.getQueryParameter("cver") ?: "mapped"}; itag=${parsed.getQueryParameter("itag") ?: "?"}; range=${dataSpec.position}+${dataSpec.length}",
+                                "Media HTTP ${error.responseCode}; host=${parsed.host}; client=${parsed.getQueryParameter("c")?.uppercase().orEmpty()}; cver=${parsed.getQueryParameter("cver") ?: "mapped"}; itag=${parsed.getQueryParameter("itag") ?: "?"}; range=${dataSpec.position}+${dataSpec.length}",
                             )
+                            // A googlevideo URL stops serving after about a minute of media and then
+                            // answers 403 for every later byte. Retry the same range against a fresh
+                            // URL for the same itag instead of letting the player tear down.
+                            if (error.responseCode == 403 || error.responseCode == 410) {
+                                val videoId = PlayerFallback.currentVideoId
+                                val itag = parsed.getQueryParameter("itag")
+                                val fresh = videoId?.let { PlayerFallback.freshStreamUrl(it, itag) }
+                                if (fresh != null && fresh != dataSpec.uri.toString()) {
+                                    Log.i("freetubeHTTP", "Retrying itag=${itag ?: "?"} on a fresh URL")
+                                    val retried = dataSpec.buildUpon().setUri(Uri.parse(fresh)).build()
+                                    return base.open(specFor(retried))
+                                }
+                            }
                             throw error
                         }
                     }

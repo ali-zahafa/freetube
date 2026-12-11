@@ -455,7 +455,7 @@ object StreamCache {
             entries.remove(id)
             inflight.remove(id)?.cancel(false)
             check(PlayerFallback.forceClientFallback(id, fallbackClientIndex)) {
-                "No playable stream was returned by ANDROID_VR, TVHTML5, iOS, or WEB fallback"
+                "No playable stream was returned by any InnerTube client (IOS_PRODUCER, VISIONOS, TVHTML5, IOS, ANDROID_VR)"
             }
         }
 

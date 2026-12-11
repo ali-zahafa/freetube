@@ -45,6 +45,7 @@ internal class StreamRecoverer(
     private var lastId: String? = null
     private var attempt = 0
     private var activeRecovery = false
+    private var lastRecoveryPosition = 0L
 
     private val stall = BufferingProgress()
     private val checkStall = object : Runnable {
@@ -71,12 +72,20 @@ internal class StreamRecoverer(
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) stall.reset()
+        // A recovery that actually bought playback time should not spend the whole budget:
+        // once playback runs well past the position we resumed at, start counting again.
+        if (!activeRecovery && attempt > 0 && player.isPlaying &&
+            player.currentPosition - lastRecoveryPosition > PROGRESS_RESET_MS
+        ) {
+            attempt = 0
+        }
         if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
             events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) scheduleCheck()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId
+        PlayerFallback.currentVideoId = id
         if (id == lastId) return
         generation.invalidate()
         StreamRecovery.recovering = null
@@ -225,6 +234,7 @@ internal class StreamRecoverer(
         player.seekTo(index, positionMs)
         player.prepare()
         player.playWhenReady = playWhenReady
+        lastRecoveryPosition = positionMs
         activeRecovery = false
         StreamRecovery.recovering = null
     }
@@ -245,5 +255,6 @@ internal class StreamRecoverer(
     private companion object {
         const val TAG = "freetubeRecovery"
         const val MAX_ATTEMPTS = 8
+        const val PROGRESS_RESET_MS = 20_000L
     }
 }
