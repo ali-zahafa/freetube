@@ -17,8 +17,8 @@ android {
         val repository = providers.environmentVariable("GITHUB_REPOSITORY").orNull.orEmpty()
         require(repository.isEmpty() || Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(repository))
         buildConfigField("String", "REPOSITORY", "\"$repository\"")
-        versionCode = 266
-        versionName = "2.6.6"
+        versionCode = 267
+        versionName = "2.6.7"
     }
 
     val releaseKeystore = providers.environmentVariable("ANDROID_RELEASE_KEYSTORE").orNull

@@ -22,7 +22,7 @@ object StreamRecovery {
     var failed: Pair<String, String>? by androidx.compose.runtime.mutableStateOf(null)
         internal set
 
-    internal enum class Route { DirectProgressive, Muxed, Hls, Dash, ExtractedMuxed, ExtractedHls, ExtractedDash }
+    internal enum class Route { DirectProgressive, Muxed, Hls, Dash, ExtractedMuxed, ExtractedHls, ExtractedDash, Floor }
 
     private val routes = android.util.LruCache<String, Route>(64)
     fun reset(videoId: String) {
@@ -172,6 +172,25 @@ internal class StreamRecoverer(
                             else -> error("Source unavailable for stage $stage")
                         }
                     }
+                    9 -> {
+                        // Guaranteed floor: itag 18 (360p muxed progressive) is
+                        // token-exempt, so it keeps playing in ExoPlayer even
+                        // when every gated route 403s. Walk the client ladder
+                        // until a response actually carries it.
+                        evictFailedCache(id)
+                        StreamCache.invalidate(id)
+                        var floor: String? = null
+                        for (clientIndex in 0 until PlayerFallback.fallbackClientCount()) {
+                            // Each call scans from clientIndex to the end of the
+                            // ladder; if that found nothing playable, later
+                            // (narrower) scans cannot either.
+                            if (!PlayerFallback.forceClientFallback(id, clientIndex)) break
+                            floor = PlayerFallback.directStreams(id)?.floorUrl
+                            if (floor != null) break
+                        }
+                        check(floor != null) { "No itag 18 floor stream from fallback clients" }
+                        StreamRecovery.Route.Floor
+                    }
                     else -> {
                         evictFailedCache(id)
                         StreamCache.invalidate(id)
@@ -254,7 +273,7 @@ internal class StreamRecoverer(
 
     private companion object {
         const val TAG = "freetubeRecovery"
-        const val MAX_ATTEMPTS = 8
+        const val MAX_ATTEMPTS = 9
         const val PROGRESS_RESET_MS = 20_000L
     }
 }

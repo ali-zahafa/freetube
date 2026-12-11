@@ -873,7 +873,13 @@ internal object YouTubeStreamHttp {
                             // A googlevideo URL stops serving after about a minute of media and then
                             // answers 403 for every later byte. Retry the same range against a fresh
                             // URL for the same itag instead of letting the player tear down.
-                            if (error.responseCode == 403 || error.responseCode == 410) {
+                            // Only format URLs carry an itag query parameter; HLS
+                            // manifest/segment URLs do not, and retrying their
+                            // ranges against a progressive format would feed
+                            // the player wrong bytes.
+                            if ((error.responseCode == 403 || error.responseCode == 410) &&
+                                parsed.getQueryParameter("itag") != null
+                            ) {
                                 val videoId = PlayerFallback.currentVideoId
                                 val itag = parsed.getQueryParameter("itag")
                                 val fresh = videoId?.let { PlayerFallback.freshStreamUrl(it, itag) }
@@ -953,6 +959,14 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
             val hls = direct.hlsUrl
             val dash = direct.dashManifestUrl
             // Honor the route chosen by recovery before applying the default preference.
+            if (route == StreamRecovery.Route.Floor && direct.floorUrl != null) {
+                // Plain progressive on purpose: the token-exempt itag 18 URL
+                // as-is, no segmented DASH wrapper.
+                Log.i("freetube", "media source ${mediaItem.mediaId}: playing itag 18 floor")
+                return ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .also { factory -> recoveryPolicy?.let(factory::setLoadErrorHandlingPolicy) }
+                    .createMediaSource(mediaItem.buildUpon().setUri(direct.floorUrl).build())
+            }
             if (route == StreamRecovery.Route.Muxed && direct.muxedUrl != null) {
                 return directSource(direct.muxedUrl, direct.muxedItagItem, direct.durationSeconds, mediaItem)
             }

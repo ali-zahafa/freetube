@@ -40,6 +40,8 @@ object PlayerFallback {
         val audioItagItem: ItagItem?,
         val muxedItagItem: ItagItem?,
         val durationSeconds: Long,
+        /** itag 18 (360p muxed progressive): the token-exempt last-resort floor. */
+        val floorUrl: String? = null,
     )
 
     /** Playable URLs from the Innertube response; never require a second NewPipe extraction. */
@@ -64,11 +66,14 @@ object PlayerFallback {
         val muxed = muxedFormat?.optString("url")
         val video = videoFormat?.optString("url")
         val audio = audioFormat?.optString("url")
+        val floor = urls("formats").firstOrNull { it.optInt("itag", -1) == 18 }
+            ?.optString("url")
         val hls = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("https://") }
         val dash = streaming.optString("dashManifestUrl").takeIf { it.startsWith("https://") }
-        if (muxed == null && (video == null || audio == null) && hls == null && dash == null) return null
+        if (muxed == null && (video == null || audio == null) && hls == null && dash == null &&
+            floor == null) return null
 
-        listOfNotNull(muxed, video, audio, hls, dash).forEach {
+        listOfNotNull(muxed, video, audio, hls, dash, floor).forEach {
             Net.registerMediaUserAgent(it, saved.source.userAgent)
         }
         val durationSeconds = saved.answer.optJSONObject("videoDetails")
@@ -83,6 +88,7 @@ object PlayerFallback {
             audioItagItem = audioFormat?.let { directItagItem(it, ItagItem.ItagType.AUDIO) },
             muxedItagItem = muxedFormat?.let { directItagItem(it, ItagItem.ItagType.VIDEO) },
             durationSeconds = durationSeconds,
+            floorUrl = floor,
         )
     }
 
@@ -186,6 +192,8 @@ object PlayerFallback {
         cacheGenerations.invalidateAll()
         cache.clear(); forcedClients.clear(); sourceMetadata.clear(); failureReasons.clear()
     }
+
+    internal fun fallbackClientCount(): Int = fallbackClients().size
 
     fun forceClientFallback(videoId: String, clientIndex: Int = 0): Boolean {
         val token = cacheGenerations.snapshot(videoId)
