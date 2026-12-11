@@ -107,4 +107,73 @@ class SharedMediaFacebookTest {
         assertEquals(listOf("HD", "SD", "Audio"), collapsed.map { it.label })
         assertTrue(collapsed[1].url.contains("sd1.mp4"))
     }
+
+    private val dashXml = """
+        <MPD><Period>
+        <AdaptationSet mimeType="video/mp4" codecs="avc1.640028">
+          <Representation id="v1080" bandwidth="8000000" width="1080" height="1920">
+            <BaseURL>https://video.xx.fbcdn.net/v/1080.mp4?oh=a&amp;oe=1</BaseURL>
+          </Representation>
+          <Representation id="v720" bandwidth="4000000" width="720" height="1280">
+            <BaseURL>https://video.xx.fbcdn.net/v/720.mp4?oh=b</BaseURL>
+          </Representation>
+          <Representation id="v360" bandwidth="1000000" width="360" height="640">
+            <BaseURL>https://video.xx.fbcdn.net/v/360.mp4?oh=c</BaseURL>
+          </Representation>
+        </AdaptationSet>
+        <AdaptationSet mimeType="video/webm" codecs="vp9">
+          <Representation id="vp9" bandwidth="9000000" width="1080" height="1920">
+            <BaseURL>https://video.xx.fbcdn.net/v/vp9.webm?oh=d</BaseURL>
+          </Representation>
+        </AdaptationSet>
+        <AdaptationSet mimeType="audio/mp4" codecs="mp4a.40.2">
+          <Representation id="a1" bandwidth="128000">
+            <BaseURL>https://video.xx.fbcdn.net/v/audio.m4a?oh=e</BaseURL>
+          </Representation>
+        </AdaptationSet>
+        </Period></MPD>
+    """.trimIndent()
+
+    @Test fun dashManifestParsesRepresentations() {
+        val reps = SharedMediaResolver.parseDashManifest(dashXml)
+        assertEquals(5, reps.size)
+        val fullHd = reps.first { it.baseUrl.contains("1080.mp4") }
+        assertEquals(1080, fullHd.tier)
+        // &amp; in BaseURL is unescaped so the signature survives.
+        assertTrue(fullHd.baseUrl.contains("oh=a&oe=1"))
+    }
+
+    @Test fun dashPairPrefersAvcFullHdPlusAac() {
+        val formats = SharedMediaResolver.dashFormats(dashXml)
+        assertEquals(2, formats.size)
+        val hd = formats.first()
+        assertTrue(hd.hd)
+        assertEquals(1080, hd.height)
+        assertTrue(hd.url.contains("1080.mp4"))
+        assertTrue(hd.audioUrl!!.contains("audio.m4a"))
+        assertTrue(formats.last().audioOnly)
+    }
+
+    @Test fun dashManifestUrlExtractedFromPage() {
+        val html = """{"dash_manifest_url":"https:\/\/video.xx.fbcdn.net\/v\/manifest.mpd?oh=7"}"""
+        val (xml, url) = SharedMediaResolver.extractDashManifest(html)
+        assertNull(xml)
+        assertEquals("https://video.xx.fbcdn.net/v/manifest.mpd?oh=7", url)
+    }
+
+    @Test fun libraryMappingVideosVsMusic() {
+        val hd = FacebookFormat("HD", "https://video.xx.fbcdn.net/v/1080.mp4", true,
+            height = 1080, audioUrl = "https://video.xx.fbcdn.net/v/audio.m4a")
+        val sd = FacebookFormat("SD", "https://video.xx.fbcdn.net/v/sd.mp4", false)
+        // Videos tab is height > 0, Music tab is height == 0.
+        assertEquals(1080, FacebookDownloads.libraryHeight(hd, audioOnly = false))
+        assertEquals(480, FacebookDownloads.libraryHeight(sd, audioOnly = false))
+        assertEquals(0, FacebookDownloads.libraryHeight(hd, audioOnly = true))
+        val video = FacebookVideo("Reel", listOf(hd, sd), id = "1415621234567890")
+        assertEquals("fb_1415621234567890", video.libraryId)
+        // Background listening streams the DASH audio track, not the video.
+        val item = FacebookDownloads.backgroundListenItem(video)
+        assertEquals("https://video.xx.fbcdn.net/v/audio.m4a", item!!.localUri)
+        assertEquals("fb_1415621234567890", item.id)
+    }
 }

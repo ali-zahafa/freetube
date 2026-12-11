@@ -531,7 +531,12 @@ fun FreeTubeApp() {
     }
 
     mainActivity?.sharedMedia?.let { link ->
-        androidx.compose.runtime.key(link) { SharedMediaDialog(link) { mainActivity.sharedMedia = null } }
+        androidx.compose.runtime.key(link) {
+            SharedMediaDialog(
+                link,
+                onBackgroundListen = { item -> player.playInBackground(item, 0L) },
+            ) { mainActivity.sharedMedia = null }
+        }
     }
 
     mainActivity?.clipboardVideo?.let { target ->

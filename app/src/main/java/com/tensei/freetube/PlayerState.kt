@@ -246,7 +246,11 @@ class PlayerState(private val scope: CoroutineScope) {
     internal fun openFromHistory(entry: WatchEntry) {
         val saved = entry.video
         val localFile = saved.localUri?.toUri()?.path?.let { java.io.File(it) }
-        val item = if (localFile?.isFile == false) saved.copy(localUri = null) else saved
+        // Facebook background-listening entries stream from an https URL;
+        // only a missing local file loses its localUri.
+        val item = if (localFile?.isFile == false &&
+            saved.localUri?.startsWith("https://") != true
+        ) saved.copy(localUri = null) else saved
         if (isCurrentSource(item) && error == null) {
             expanded = true
             play()

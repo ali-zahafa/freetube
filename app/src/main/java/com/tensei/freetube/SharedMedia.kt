@@ -1,9 +1,5 @@
 package com.tensei.freetube
 
-import android.app.DownloadManager
-import android.content.Context
-import android.net.Uri
-import android.os.Environment
 import android.webkit.CookieManager
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -38,18 +34,40 @@ internal data class SharedMedia(val url: HttpUrl, val spotifyId: String? = null)
     }
 }
 
-/** One downloadable file for a Facebook video (progressive MP4, or audio-only M4A). */
+/**
+ * One downloadable Facebook rendition. Progressive formats are a single MP4
+ * with audio+video. A DASH format ([audioUrl] set) is a video-only track plus
+ * a separate audio track, muxed into one MP4 on-device after download —
+ * logged-out pages expose HD only this way, never as progressive.
+ */
 internal data class FacebookFormat(
     val label: String,
     val url: String,
     val hd: Boolean,
     val sizeBytes: Long? = null,
     val audioOnly: Boolean = false,
-)
+    /** Quality tier (720, 1080, ...); 0 when unknown or audio-only. */
+    val height: Int = 0,
+    /** Separate DASH audio track to mux with [url]; null for progressive. */
+    val audioUrl: String? = null,
+) {
+    val dash: Boolean get() = audioUrl != null
+}
 
-internal data class FacebookVideo(val title: String, val formats: List<FacebookFormat>)
+internal data class FacebookVideo(
+    val title: String,
+    val formats: List<FacebookFormat>,
+    val id: String? = null,
+    val thumbnail: String? = null,
+    val durationSec: Long = 0L,
+) {
+    /** Library/player identity; never a YouTube id. */
+    val libraryId: String get() = SharedMediaResolver.FACEBOOK_ID_PREFIX + (id ?: title.hashCode().toUInt().toString())
+}
 
 internal object SharedMediaResolver {
+    /** DownloadTask/VideoItem id prefix for Facebook items. */
+    const val FACEBOOK_ID_PREFIX = "fb_"
     private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
     private val probeClient = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
 
@@ -186,6 +204,100 @@ internal object SharedMediaResolver {
         return collapseFormats(found)
     }
 
+    /** One DASH Representation from a Facebook MPD manifest. */
+    internal data class DashRepresentation(
+        val mimeType: String,
+        val codecs: String,
+        val width: Int,
+        val height: Int,
+        val bandwidth: Long,
+        val baseUrl: String,
+    ) {
+        val tier: Int get() = qualityTier(width, height)
+    }
+
+    /**
+     * The DASH manifest embedded in a page: either the XML itself
+     * ("dash_manifest") or a URL to fetch it from ("dash_manifest_url").
+     * Returns (xml, url), at most one non-null.
+     */
+    fun extractDashManifest(html: String): Pair<String?, String?> {
+        for (key in listOf("dash_manifest_url", "playable_url_dash", "video_dash_manifest_url")) {
+            val pattern = Regex(""""$key"\s*:\s*("(?:\\.|[^"\\])*")""")
+            for (match in pattern.findAll(html)) {
+                val value = runCatching { JSONTokener(match.groupValues[1]).nextValue().toString() }.getOrNull()
+                if (value != null && isMediaUrl(value)) return null to value
+            }
+        }
+        val xmlPattern = Regex(""""dash_manifest"\s*:\s*("(?:\\.|[^"\\])*")""")
+        for (match in xmlPattern.findAll(html)) {
+            val value = runCatching { JSONTokener(match.groupValues[1]).nextValue().toString() }.getOrNull()
+            if (value != null && value.contains("<MPD")) return value to null
+        }
+        return null to null
+    }
+
+    /** Representations of an MPD; BaseURL is a complete fbcdn file per track. */
+    fun parseDashManifest(xml: String): List<DashRepresentation> {
+        val result = mutableListOf<DashRepresentation>()
+        // AdaptationSet carries mimeType/codecs defaults for its Representations.
+        val setPattern = Regex("""<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>""", RegexOption.DOT_MATCHES_ALL)
+        val repPattern = Regex("""<Representation\b([^>]*)>(.*?)</Representation>""", RegexOption.DOT_MATCHES_ALL)
+        fun attr(attrs: String, name: String): String? =
+            Regex("""\b$name="([^"]*)"""").find(attrs)?.groupValues?.get(1)
+        for (set in setPattern.findAll(xml)) {
+            val setAttrs = set.groupValues[1]
+            for (rep in repPattern.findAll(set.groupValues[2])) {
+                val attrs = rep.groupValues[1]
+                val base = Regex("""<BaseURL>([^<]+)</BaseURL>""").find(rep.groupValues[2])
+                    ?.groupValues?.get(1)?.replace("&amp;", "&")?.trim() ?: continue
+                if (!isMediaUrl(base)) continue
+                result += DashRepresentation(
+                    mimeType = (attr(attrs, "mimeType") ?: attr(setAttrs, "mimeType")).orEmpty(),
+                    codecs = (attr(attrs, "codecs") ?: attr(setAttrs, "codecs")).orEmpty(),
+                    width = attr(attrs, "width")?.toIntOrNull() ?: 0,
+                    height = attr(attrs, "height")?.toIntOrNull() ?: 0,
+                    bandwidth = attr(attrs, "bandwidth")?.toLongOrNull() ?: 0L,
+                    baseUrl = base,
+                )
+            }
+        }
+        return result
+    }
+
+    /**
+     * Best muxable pair: H.264 video (MediaMuxer writes it into MP4; VP9
+     * would need WebM) at the highest tier up to Full HD, plus best AAC.
+     * Null when the manifest has no compatible pair.
+     */
+    fun selectDashPair(reps: List<DashRepresentation>): Pair<DashRepresentation, DashRepresentation>? {
+        val audio = reps.filter { it.mimeType.startsWith("audio/") && it.codecs.startsWith("mp4a") }
+            .maxByOrNull { it.bandwidth } ?: return null
+        val videos = reps.filter {
+            it.mimeType.startsWith("video/") && it.codecs.startsWith("avc1") && it.tier > 0
+        }
+        if (videos.isEmpty()) return null
+        val capped = videos.filter { it.tier <= 1080 }.ifEmpty { videos }
+        val video = capped.maxWithOrNull(compareBy({ it.tier }, { it.bandwidth })) ?: return null
+        return video to audio
+    }
+
+    /** HD/SD formats from a manifest: the mux pair, plus its audio track alone. */
+    fun dashFormats(xml: String): List<FacebookFormat> {
+        val (video, audio) = selectDashPair(parseDashManifest(xml)) ?: return emptyList()
+        val hd = video.tier >= 720
+        return listOf(
+            FacebookFormat(
+                label = if (hd) "HD" else "SD",
+                url = video.baseUrl,
+                hd = hd,
+                height = video.tier,
+                audioUrl = audio.baseUrl,
+            ),
+            FacebookFormat("Audio", audio.baseUrl, hd = false, audioOnly = true),
+        )
+    }
+
     private fun fetch(initial: HttpUrl, agent: String, allowed: (String) -> Boolean): Pair<HttpUrl, String>? {
         var url = initial
         repeat(6) {
@@ -258,8 +370,10 @@ internal object SharedMediaResolver {
         coroutineScope {
             formats.map { format ->
                 async {
-                    val size = probeSize(format.url, cookie)
-                    if (size < 0) null else format.copy(sizeBytes = size.takeIf { it > 0 })
+                    val main = probeSize(format.url, cookie)
+                    val extra = format.audioUrl?.let { probeSize(it, cookie) } ?: 0L
+                    if (main < 0 || extra < 0) null
+                    else format.copy(sizeBytes = (main + extra).takeIf { it > 0 })
                 }
             }.awaitAll().filterNotNull()
         }
@@ -271,8 +385,11 @@ internal object SharedMediaResolver {
     }
 
     /**
-     * Direct extraction for public videos, yt-dlp style: resolve the id, then read the
-     * mobile watch page, the official embed page, and the desktop watch page.
+     * Direct extraction for public videos, yt-dlp style: resolve the id, then
+     * read the mobile watch page, the official embed page, and the desktop
+     * watch page. Pages are merged, not first-wins: logged-out pages expose
+     * only SD progressive, and HD exists solely as DASH tracks in the
+     * manifest, so every page is checked until progressive HD appears.
      * Returns null when Facebook gates the video behind login; the internal
      * browser is the fallback for that case.
      */
@@ -280,46 +397,95 @@ internal object SharedMediaResolver {
         val allowed = { host: String -> SharedMedia.facebookHost(host) || host == "fb.watch" }
         var id = videoIdFrom(link.url)
         var title = ""
+        var thumbnail: String? = null
+        var durationSec = 0L
+        val progressive = mutableListOf<FacebookFormat>()
+        var dash: List<FacebookFormat> = emptyList()
+
+        suspend fun absorb(html: String) {
+            if (title.isBlank()) title = ogMeta(html, "og:title")
+            if (thumbnail == null) thumbnail = ogMeta(html, "og:image").ifBlank { null }
+            if (durationSec == 0L) durationSec = pageDurationSec(html)
+            progressive += extractFormats(html)
+            if (dash.isEmpty() && progressive.none { it.hd }) {
+                val (xml, manifestUrl) = extractDashManifest(html)
+                val manifest = xml ?: manifestUrl?.let { fetchManifest(it) }
+                if (manifest != null) dash = dashFormats(manifest)
+            }
+        }
+
         if (id == null) {
             // Share / fb.watch links carry no id; follow them once to learn it.
-            val landed = fetch(link.url, MOBILE_UA, allowed)
-            if (landed != null) {
+            fetch(link.url, MOBILE_UA, allowed)?.let { landed ->
                 id = videoIdFrom(landed.first)
-                title = ogTitle(landed.second)
-                val formats = withSizes(extractFormats(landed.second))
-                if (formats.isNotEmpty()) {
-                    return@withContext FacebookVideo(title.ifBlank { "Facebook video" }, formats)
-                }
+                absorb(landed.second)
             }
         }
         val pages = buildList {
-            if (id != null) {
-                add("https://m.facebook.com/watch/?v=$id" to MOBILE_UA)
-            }
+            if (id != null) add("https://m.facebook.com/watch/?v=$id" to MOBILE_UA)
             val encoded = URLEncoder.encode(link.url.toString(), "UTF-8")
             add("https://www.facebook.com/plugins/video.php?href=$encoded&show_text=false" to desktopAgent)
             add(link.url.toString() to MOBILE_UA)
-            if (id != null) {
-                add("https://www.facebook.com/watch/?v=$id" to desktopAgent)
-            }
+            if (id != null) add("https://www.facebook.com/watch/?v=$id" to desktopAgent)
             add(link.url.toString() to desktopAgent)
         }
         for ((pageUrl, agent) in pages) {
+            if (progressive.any { it.hd }) break
+            // DASH HD plus an SD progressive is everything there is to find.
+            if (dash.any { it.hd } && progressive.isNotEmpty()) break
             val url = pageUrl.toHttpUrlOrNull() ?: continue
             val fetched = fetch(url, agent, allowed) ?: continue
-            if (title.isBlank()) title = ogTitle(fetched.second)
-            val formats = withSizes(extractFormats(fetched.second))
-            if (formats.isNotEmpty()) {
-                return@withContext FacebookVideo(title.ifBlank { "Facebook video" }, formats)
-            }
+            if (id == null) id = videoIdFrom(fetched.first)
+            absorb(fetched.second)
         }
-        null
+        // Progressive HD beats a DASH pair (one file, no mux); DASH HD beats
+        // SD progressive. The DASH audio track doubles as audio-only.
+        val merged = collapseFormats(
+            progressive.filter { it.hd } + dash + progressive.filter { !it.hd }
+        )
+        if (merged.isEmpty()) return@withContext null
+        val sized = withSizes(merged, sessionCookie())
+        if (sized.isEmpty()) return@withContext null
+        FacebookVideo(
+            title = title.ifBlank { "Facebook video" },
+            formats = sized,
+            id = id,
+            thumbnail = thumbnail,
+            durationSec = durationSec,
+        )
     }
 
-    private fun ogTitle(html: String): String =
+    /** Fetch an MPD manifest from fbcdn with browser headers. */
+    suspend fun fetchManifest(url: String): String? = withContext(Dispatchers.IO) {
+        if (!isMediaUrl(url)) return@withContext null
         runCatching {
-            Jsoup.parse(html).selectFirst("meta[property=og:title]")?.attr("content").orEmpty()
+            val request = Request.Builder().url(url)
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", "https://m.facebook.com/")
+                .apply { sessionCookie()?.let { header("Cookie", it) } }
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) null
+                else response.body?.string()?.takeIf { it.contains("<MPD") }
+            }
+        }.getOrNull()
+    }
+
+    private fun ogMeta(html: String, property: String): String =
+        runCatching {
+            Jsoup.parse(html).selectFirst("meta[property=$property]")?.attr("content").orEmpty()
         }.getOrDefault("")
+
+    private fun pageDurationSec(html: String): Long {
+        for (property in listOf("og:video:duration", "video:duration")) {
+            ogMeta(html, property).toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+        }
+        Regex(""""playable_duration_in_ms"\s*:\s*(\d+)""").find(html)
+            ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }?.let { return it / 1000 }
+        Regex(""""duration_in_second"\s*:\s*(\d+)""").find(html)
+            ?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+        return 0L
+    }
 
     /** Cookies the internal browser holds, for downloads that need the session. */
     fun sessionCookie(): String? =
@@ -329,31 +495,6 @@ internal object SharedMediaResolver {
                 .mapNotNull { manager.getCookie(it) }
                 .joinToString("; ").ifBlank { null }
         }.getOrNull()
-
-    /** Enqueue one format with Android DownloadManager; returns the download id. */
-    fun downloadFormat(context: Context, format: FacebookFormat, title: String): Long {
-        val safeTitle = title.replace(Regex("""[\\/:*?"<>|]"""), " ").trim().take(80)
-        val extension = if (format.audioOnly) "m4a" else "mp4"
-        val filename = (safeTitle.ifBlank { "Facebook video" }) + " ${format.label}.$extension"
-        val request = DownloadManager.Request(Uri.parse(format.url)).setTitle(title.ifBlank { "Facebook video" })
-            .setMimeType(if (format.audioOnly) "audio/mp4" else "video/mp4")
-            .addRequestHeader("User-Agent", MOBILE_UA)
-            .addRequestHeader("Referer", "https://m.facebook.com/")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-        sessionCookie()?.let { request.addRequestHeader("Cookie", it) }
-        if (android.os.Build.VERSION.SDK_INT >= 29 ||
-            context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-        else request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, filename)
-        val manager = checkNotNull(context.getSystemService(DownloadManager::class.java))
-        return manager.enqueue(request)
-    }
-
-    suspend fun facebook(context: Context, link: SharedMedia): Long {
-        val video = resolveFacebook(link) ?: error("No public video file")
-        return downloadFormat(context, video.formats.first(), video.title)
-    }
 
     data class Track(val title: String, val artist: String, val seconds: Long)
 

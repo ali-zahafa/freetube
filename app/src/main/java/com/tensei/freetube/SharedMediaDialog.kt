@@ -1,21 +1,27 @@
 package com.tensei.freetube
 
-import android.app.DownloadManager
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
-internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
+internal fun SharedMediaDialog(
+    link: SharedMedia,
+    onBackgroundListen: (VideoItem) -> Unit,
+    dismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val ar = LanguageSettings.effectiveLanguageCode().startsWith("ar")
     fun label(en: String, arabic: String) = if (ar) arabic else en
@@ -27,29 +33,17 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
     var web by remember(link) { mutableStateOf(false) }
     val failed = label("Download unavailable.", "التحميل غير متاح.")
 
-    fun trackDownload(job: Long) {
-        scope.launch {
-            message = label("Downloading in Android Downloads…", "جاري التحميل في تنزيلات أندرويد…")
-            val manager = checkNotNull(context.getSystemService(DownloadManager::class.java))
-            while (true) {
-                delay(1200)
-                val status = withContext(Dispatchers.IO) {
-                    manager.query(DownloadManager.Query().setFilterById(job))?.use {
-                        if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
-                    }
-                }
-                if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                    message = label("Facebook video downloaded.", "تم تحميل فيديو فيسبوك.")
-                    break
-                }
-                if (status == null || status == DownloadManager.STATUS_FAILED) {
-                    message = label(
-                        "Download failed. Try the internal browser.",
-                        "فشل التحميل. جرّب المتصفح الداخلي.",
-                    )
-                    break
-                }
-            }
+    fun queueFacebook(format: FacebookFormat, audioOnly: Boolean = false) {
+        val video = facebookVideo ?: return
+        val queued = runCatching { FacebookDownloads.enqueue(context, video, format, audioOnly) }
+            .getOrDefault(false)
+        message = if (queued) {
+            label(
+                "Added to Downloads. Find it in the Saved tab.",
+                "اتضاف للتنزيلات. هتلاقيه في تبويب Saved.",
+            )
+        } else {
+            label("Already in Downloads.", "موجود أصلًا في التنزيلات.")
         }
     }
 
@@ -92,36 +86,47 @@ internal fun SharedMediaDialog(link: SharedMedia, dismiss: () -> Unit) {
         catch (_: Exception) { message = failed }
     }
     if (web) {
-        FacebookBrowserDialog(link, dismiss)
+        FacebookBrowserDialog(link, onBackgroundListen, dismiss)
     } else {
         AlertDialog(onDismissRequest = dismiss, title = { Text(if (link.spotifyId == null) "Facebook" else "Spotify → YouTube") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(message)
-                facebookVideo?.formats?.forEach { format ->
+                facebookVideo?.formats?.filter { !it.audioOnly }?.forEach { format ->
                     val size = SharedMediaResolver.formatSize(format.sizeBytes)
-                    TextButton(onClick = {
-                        runCatching {
-                            SharedMediaResolver.downloadFormat(context, format, facebookVideo?.title.orEmpty())
-                        }.onSuccess { trackDownload(it) }
-                            .onFailure { message = failed }
-                    }) {
+                    TextButton(onClick = { queueFacebook(format) }) {
                         Text(
-                            label("Download video ${format.label} (MP4)", "تحميل فيديو ${format.label} (MP4)") +
-                                (size?.let { " · $it" } ?: "")
+                            label(
+                                "Download video ${format.label}${if (format.height > 0) " ${format.height}p" else ""} (MP4)",
+                                "تحميل فيديو ${format.label}${if (format.height > 0) " ${format.height}p" else ""} (MP4)",
+                            ) + (size?.let { " · $it" } ?: "")
                         )
                     }
                 }
                 facebookVideo?.formats?.firstOrNull { !it.audioOnly }?.let { best ->
-                    TextButton(onClick = {
-                        message = label("Extracting audio…", "جاري استخراج الصوت…")
-                        scope.launch {
-                            try {
-                                extractFacebookAudio(context, best.url, facebookVideo?.title.orEmpty())
-                                message = label("Audio saved to Downloads.", "تم حفظ الصوت في التنزيلات.")
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { message = label("Audio extraction failed.", "فشل استخراج الصوت.") }
+                    val audioFormat = facebookVideo?.formats?.firstOrNull { it.audioOnly } ?: best
+                    val audioSize = SharedMediaResolver.formatSize(
+                        facebookVideo?.formats?.firstOrNull { it.audioOnly }?.sizeBytes
+                    )
+                    TextButton(onClick = { queueFacebook(audioFormat, audioOnly = true) }) {
+                        Text(
+                            label("Audio only (M4A)", "صوت فقط (M4A)") +
+                                (audioSize?.let { " · $it" } ?: "")
+                        )
+                    }
+                }
+                facebookVideo?.let { video ->
+                    FacebookDownloads.backgroundListenItem(video)?.let { item ->
+                        TextButton(onClick = {
+                            dismiss()
+                            onBackgroundListen(item)
+                        }) {
+                            Row {
+                                Icon(Icons.Rounded.Headphones, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(label("Background listening", "الاستماع في الخلفية"))
+                            }
                         }
-                    }) { Text(label("Audio only (M4A)", "صوت فقط (M4A)")) }
+                    }
                 }
                 choices.forEach { video ->
                     TextButton(onClick = { selected = video }) { Text("${video.title} · ${video.channel}") }
