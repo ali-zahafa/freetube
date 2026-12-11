@@ -192,6 +192,13 @@ object Downloads {
     private lateinit var fallbackDir: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    /**
+     * Download bodies for non-YouTube sources (Facebook), keyed by task key.
+     * In-memory only: after an app restart such a task cannot resume, because
+     * its signed URLs are gone; resume() says so instead of failing obscurely.
+     */
+    private val externalJobs = ConcurrentHashMap<String, suspend (DownloadTask) -> Unit>()
     private val pumpLock = Any()
     private val lastPersist = ConcurrentHashMap<String, Long>()
     private val lastReport = ConcurrentHashMap<String, Long>()
@@ -467,6 +474,49 @@ object Downloads {
         return true
     }
 
+    /**
+     * Queues a download whose bytes come from outside YouTube (Facebook).
+     * The [job] writes the finished file to [DownloadTask.file] and reports
+     * progress through the task; verification and library registration are
+     * the same as for YouTube downloads, so the item lands in Saved >
+     * Downloads (Videos when height > 0, Music when height == 0).
+     */
+    fun enqueueExternal(
+        videoId: String,
+        title: String,
+        channel: String,
+        thumbnail: String?,
+        durationSec: Long,
+        height: Int,
+        container: String,
+        detail: String,
+        total: Long = -1L,
+        job: suspend (DownloadTask) -> Unit,
+    ): Boolean {
+        if (!initialized) return false
+        val name = DownloadFormats.fileName(title, videoId, height, container)
+        val task = DownloadTask(
+            videoId = videoId,
+            title = title,
+            channel = channel,
+            thumbnail = thumbnail,
+            durationSec = durationSec,
+            height = height,
+            fileName = name,
+            container = container,
+            total = total,
+            status = DownloadStatus.Queued,
+            directory = dir.absolutePath,
+            detail = detail,
+        )
+        if (tasks.any { it.key == task.key || it.fileName == name }) return false
+        externalJobs[task.key] = job
+        tasks.add(0, task)
+        persist()
+        pump()
+        return true
+    }
+
     fun pause(task: DownloadTask) {
         if (task.status != DownloadStatus.Downloading && task.status != DownloadStatus.Queued &&
             task.status != DownloadStatus.Processing
@@ -484,6 +534,13 @@ object Downloads {
      */
     fun resume(task: DownloadTask) {
         if (task.status != DownloadStatus.Paused && task.status != DownloadStatus.Failed) return
+        if (isExternal(task) && !externalJobs.containsKey(task.key)) {
+            // The signed source URLs died with the previous app session.
+            task.error = "Share the Facebook link again to retry this download."
+            task.status = DownloadStatus.Failed
+            persist()
+            return
+        }
         if (task.status == DownloadStatus.Failed) {
             // A failure may have left damaged data behind: retry from scratch.
             deleteWork(task)
@@ -498,6 +555,7 @@ object Downloads {
 
     fun remove(task: DownloadTask) {
         jobs.remove(task.key)?.cancel()
+        externalJobs.remove(task.key)
         tasks.remove(task)
         deleteWork(task)
         task.file.delete()
@@ -510,6 +568,7 @@ object Downloads {
         if (!initialized) return
         jobs.values.forEach { it.cancel() }
         jobs.clear()
+        externalJobs.clear()
         tasks.toList().forEach { task ->
             deleteWork(task)
             runCatching { task.file.delete() }
@@ -551,7 +610,37 @@ object Downloads {
         }
     }
 
+    private fun isExternal(task: DownloadTask): Boolean =
+        task.videoId.startsWith(SharedMediaResolver.FACEBOOK_ID_PREFIX)
+
     private suspend fun execute(task: DownloadTask) {
+        val external = externalJobs[task.key]
+        if (external != null || isExternal(task)) {
+            try {
+                if (external == null) {
+                    throw IOException("Share the Facebook link again to retry this download.")
+                }
+                task.status = DownloadStatus.Downloading
+                writableDirFor(task)
+                external(task)
+                verifyMediaFile(task.file, needVideo = task.height > 0, needAudio = true)
+                finishTask(task, task.file)
+            } catch (e: CancellationException) {
+                if (task.status == DownloadStatus.Downloading || task.status == DownloadStatus.Processing) {
+                    task.status = DownloadStatus.Paused
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "external download ${task.key} failed", t)
+                task.error = friendlyError(t)
+                task.status = DownloadStatus.Failed
+                deleteWork(task)
+            } finally {
+                jobs.remove(task.key)
+                persist()
+                pump()
+            }
+            return
+        }
         var attempt = 0
         try {
             while (true) {
@@ -802,7 +891,7 @@ object Downloads {
      * Confirms the finished file is real media before calling it complete: it must open, and
      * contain the expected audio (and video) tracks.
      */
-    private fun verifyMediaFile(file: File, needVideo: Boolean, needAudio: Boolean, seconds: Long? = null) {
+    internal fun verifyMediaFile(file: File, needVideo: Boolean, needAudio: Boolean, seconds: Long? = null) {
         if (!file.exists() || file.length() <= 0L) throw DamagedFileException("The downloaded file is missing")
         val extractor = MediaExtractor()
         try {
@@ -1025,7 +1114,7 @@ object Downloads {
 
 
 
-    private fun mux(video: File, audio: File, out: File, container: String, checkCancelled: () -> Unit) {
+    internal fun mux(video: File, audio: File, out: File, container: String, checkCancelled: () -> Unit) {
         if (container == "webm" && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw IOException("WebM downloads need Android 10 or newer")
         }

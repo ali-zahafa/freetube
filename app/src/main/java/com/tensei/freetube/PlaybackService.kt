@@ -834,6 +834,18 @@ internal object YouTubeStreamHttp {
                     /** The User-Agent and headers depend on which client minted this URL. */
                     private fun specFor(spec: DataSpec): DataSpec {
                         val url = spec.uri.toString()
+                        if (spec.uri.host?.endsWith(".fbcdn.net") == true) {
+                            val fbHeaders = HashMap(spec.httpRequestHeaders)
+                            fbHeaders.keys.removeAll {
+                                it.equals("User-Agent", ignoreCase = true) ||
+                                    it.equals("Origin", ignoreCase = true) ||
+                                    it.equals("Cookie", ignoreCase = true)
+                            }
+                            fbHeaders["User-Agent"] = SharedMediaResolver.MOBILE_UA
+                            fbHeaders.putIfAbsent("Referer", "https://m.facebook.com/")
+                            SharedMediaResolver.sessionCookie()?.let { fbHeaders["Cookie"] = it }
+                            return spec.buildUpon().setHttpRequestHeaders(fbHeaders).build()
+                        }
                         val ua = Net.mediaUserAgent(url) ?: userAgentForUrl(url)
                         val headers = HashMap(spec.httpRequestHeaders)
                         headers.keys.removeAll { it.equals("User-Agent", ignoreCase = true) }
@@ -941,6 +953,20 @@ private class YouTubeMediaSourceFactory(context: Context, cache: SimpleCache?) :
     private fun buildSource(mediaItem: MediaItem): MediaSource {
         if (mediaItem.localConfiguration?.uri?.scheme == "file") {
             return fallback.createMediaSource(mediaItem)
+        }
+        // Facebook background listening streams an fbcdn file directly;
+        // it must not go through the YouTube extraction routes or headers.
+        if (mediaItem.localConfiguration?.uri?.host?.endsWith(".fbcdn.net") == true) {
+            val headers = buildMap {
+                put("Referer", "https://m.facebook.com/")
+                SharedMediaResolver.sessionCookie()?.let { put("Cookie", it) }
+            }
+            val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                .setUserAgent(SharedMediaResolver.MOBILE_UA)
+                .setDefaultRequestProperties(headers)
+            return androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(http)
+                .also { factory -> recoveryPolicy?.let(factory::setLoadErrorHandlingPolicy) }
+                .createMediaSource(mediaItem)
         }
         val route = StreamRecovery.routeFor(mediaItem.mediaId)
         if (route == StreamRecovery.Route.ExtractedHls || route == StreamRecovery.Route.ExtractedDash ||
