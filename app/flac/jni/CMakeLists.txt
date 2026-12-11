@@ -39,10 +39,8 @@ FetchContent_Declare(flac
     URL_HASH SHA256=d80ef5facdb21972efe91774da03d6b9abf216aa17093d740fcc411cd8afbb41)
 # Bionic exposes fseeko through the stdio header at API 24+. A bare
 # symbol probe can miss the 32-bit large-file redirect.
-if(ANDROID AND CMAKE_SYSTEM_VERSION VERSION_GREATER_EQUAL 24)
-    set(HAVE_FSEEKO 1 CACHE INTERNAL "")
-endif()
 FetchContent_MakeAvailable(flac)
+target_compile_definitions(FLAC PRIVATE HAVE_FSEEKO)
 
 # Build libflacJNI.
 add_library(flacJNI
